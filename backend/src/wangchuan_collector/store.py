@@ -1,0 +1,238 @@
+"""Durable local queue and secret-free, streaming offline exports."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sqlite3
+import tempfile
+import threading
+import zipfile
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from uuid import uuid4
+
+from platformdirs import user_data_path
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def default_data_dir() -> Path:
+    return user_data_path("WangchuanCollector", appauthor=False)
+
+
+def atomic_write(path: Path, data: bytes) -> None:
+    """Flush file contents before publishing the new name, on the same volume."""
+    descriptor, name = tempfile.mkstemp(prefix=".writing-", dir=path.parent)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+@contextmanager
+def instance_lock(directory: Path):
+    """One process owns this queue, including recovery and CLI sync/export."""
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / "collector.lock").open("a+b") as stream:
+        stream.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            if not stream.read(1):
+                stream.write(b"0")
+                stream.flush()
+            stream.seek(0)
+            try:
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError:
+                raise RuntimeError("此数据目录已有采集器运行") from None
+        else:
+            import fcntl
+            try:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                raise RuntimeError("此数据目录已有采集器运行") from None
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                stream.seek(0)
+                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(stream, fcntl.LOCK_UN)
+
+
+class Store:
+    def __init__(self, directory: Path):
+        self.directory = Path(directory).resolve()
+        self.directory.mkdir(parents=True, exist_ok=True)
+        (self.directory / "images").mkdir(exist_ok=True)
+        self.lock = threading.RLock()
+        self.db = sqlite3.connect(self.directory / "queue.sqlite3", check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript("""
+            PRAGMA journal_mode=WAL;
+            PRAGMA synchronous=FULL;
+            PRAGMA foreign_keys=ON;
+            CREATE TABLE IF NOT EXISTS identity (id TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS sessions (
+                id TEXT PRIMARY KEY, started_at TEXT NOT NULL, ended_at TEXT,
+                state TEXT NOT NULL, finish_acked INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS frames (
+                frame_id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id),
+                sequence INTEGER NOT NULL, captured_at TEXT NOT NULL,
+                elapsed_ms INTEGER NOT NULL, path TEXT NOT NULL, sha256 TEXT NOT NULL,
+                acked INTEGER NOT NULL DEFAULT 0, UNIQUE(session_id, sequence));
+        """)
+        with self.db:
+            if not self.db.execute("SELECT id FROM identity").fetchone():
+                self.db.execute("INSERT INTO identity VALUES (?)", (str(uuid4()),))
+        self.collector_id = self.db.execute("SELECT id FROM identity").fetchone()[0]
+        # Include published PNGs and unfinished writes left by a process crash.
+        self.image_bytes = sum(p.stat().st_size for p in (self.directory / "images").rglob("*") if p.is_file())
+
+    def close(self):
+        with self.lock:
+            self.db.close()
+
+    def config(self) -> dict:
+        with self.lock:
+            path = self.directory / "config.json"
+            return json.loads(path.read_text("utf-8")) if path.exists() else {}
+
+    def save_config(self, server: str, token: str):
+        with self.lock:
+            atomic_write(self.directory / "config.json", json.dumps({
+                "server": server, "token": token,
+            }).encode("utf-8"))
+
+    def recover(self):
+        """Call only after acquiring instance_lock; never manufacture completion."""
+        with self.lock, self.db:
+            self.db.execute("""UPDATE sessions SET state='interrupted', ended_at=COALESCE(
+                (SELECT MAX(captured_at) FROM frames WHERE session_id=sessions.id), started_at)
+                WHERE state='recording'""")
+
+    def start_session(self, started_at: str) -> str:
+        session_id = str(uuid4())
+        with self.lock, self.db:
+            if self.db.execute("SELECT 1 FROM sessions WHERE state='recording'").fetchone():
+                raise RuntimeError("已有采集会话")
+            self.db.execute("INSERT INTO sessions(id,started_at,state) VALUES (?,?,'recording')",
+                            (session_id, started_at))
+        return session_id
+
+    def end_session(self, session_id: str, ended_at: str, *, interrupted=False):
+        with self.lock, self.db:
+            session = self.db.execute("SELECT * FROM sessions WHERE id=?", (session_id,)).fetchone()
+            last = self.db.execute("SELECT MAX(captured_at) FROM frames WHERE session_id=?",
+                                   (session_id,)).fetchone()[0]
+            end = (last or session["started_at"]) if interrupted else max(
+                ended_at, last or session["started_at"], session["started_at"])
+            self.db.execute("UPDATE sessions SET ended_at=?,state=? WHERE id=? AND state='recording'",
+                            (end, "interrupted" if interrupted else "stopped", session_id))
+
+    def save_frame(self, session_id: str, raw: bytes, captured_at: str, elapsed_ms: int) -> dict:
+        frame_id, digest = str(uuid4()), hashlib.sha256(raw).hexdigest()
+        relative = Path("images") / session_id / f"{frame_id}.png"
+        with self.lock:
+            session = self.db.execute("SELECT * FROM sessions WHERE id=?", (session_id,)).fetchone()
+            if session is None or session["state"] != "recording":
+                raise RuntimeError("会话已停止")
+            previous = self.db.execute("SELECT * FROM frames WHERE session_id=? ORDER BY sequence DESC LIMIT 1",
+                                       (session_id,)).fetchone()
+            sequence = previous["sequence"] + 1 if previous else 1
+            captured_at = max(captured_at, previous["captured_at"] if previous else session["started_at"])
+            elapsed_ms = max(elapsed_ms, previous["elapsed_ms"] if previous else 0)
+            path = self.directory / relative
+            path.parent.mkdir(exist_ok=True)
+            atomic_write(path, raw)
+            self.image_bytes += len(raw)
+            with self.db:
+                self.db.execute("""INSERT INTO frames(frame_id,session_id,sequence,captured_at,
+                    elapsed_ms,path,sha256) VALUES (?,?,?,?,?,?,?)""",
+                    (frame_id, session_id, sequence, captured_at, elapsed_ms, relative.as_posix(), digest))
+            return self._metadata(self.db.execute("SELECT f.*,s.started_at FROM frames f JOIN sessions s "
+                                                 "ON s.id=f.session_id WHERE frame_id=?", (frame_id,)).fetchone())
+
+    def _metadata(self, row) -> dict:
+        return {"kind": "wangchuan-capture-frame", "schema_version": 1,
+                "collector_id": self.collector_id, "session_id": row["session_id"],
+                "frame_id": row["frame_id"], "sequence": row["sequence"],
+                "session_started_at": row["started_at"], "captured_at": row["captured_at"],
+                "elapsed_ms": row["elapsed_ms"], "image_sha256": row["sha256"], "page_hint": "unknown"}
+
+    def pending_frame(self):
+        with self.lock:
+            row = self.db.execute("SELECT f.*,s.started_at FROM frames f JOIN sessions s "
+                                  "ON s.id=f.session_id WHERE acked=0 ORDER BY s.rowid,f.sequence LIMIT 1").fetchone()
+            return (self._metadata(row), self.directory / row["path"]) if row else None
+
+    def ack_frame(self, metadata: dict, ack: dict):
+        if (not isinstance(ack, dict) or ack.get("stored") is not True
+                or ack.get("frame_id") != metadata["frame_id"]
+                or ack.get("image_sha256") != metadata["image_sha256"]):
+            raise ValueError("接收端帧确认不匹配")
+        with self.lock, self.db:
+            self.db.execute("UPDATE frames SET acked=1 WHERE frame_id=? AND sha256=?",
+                            (metadata["frame_id"], metadata["image_sha256"]))
+
+    def pending_finish(self):
+        with self.lock:
+            row = self.db.execute("""SELECT s.*, (SELECT COUNT(*) FROM frames WHERE session_id=s.id) AS n
+                FROM sessions s WHERE state='stopped' AND finish_acked=0 AND NOT EXISTS
+                (SELECT 1 FROM frames WHERE session_id=s.id AND acked=0) ORDER BY s.rowid LIMIT 1""").fetchone()
+            return {"collector_id": self.collector_id, "session_id": row["id"],
+                    "expected_frames": row["n"], "ended_at": row["ended_at"]} if row else None
+
+    def ack_finish(self, request: dict, ack: dict):
+        if (not isinstance(ack, dict) or ack.get("stored") is not True
+                or ack.get("session_id") != request["session_id"]):
+            raise ValueError("接收端会话确认不匹配")
+        with self.lock, self.db:
+            self.db.execute("UPDATE sessions SET finish_acked=1 WHERE id=? AND state='stopped'",
+                            (request["session_id"],))
+
+    def pending_count(self) -> int:
+        with self.lock:
+            return self.db.execute("SELECT COUNT(*) FROM frames WHERE acked=0").fetchone()[0]
+
+    def sessions(self) -> list[dict]:
+        with self.lock:
+            return [dict(row) for row in self.db.execute("SELECT s.*, (SELECT COUNT(*) FROM frames "
+                    "WHERE session_id=s.id) AS frames FROM sessions s ORDER BY s.rowid DESC")]
+
+    def export(self, session_id: str, output: Path):
+        output = Path(output).resolve()
+        if output == self.directory or self.directory in output.parents:
+            raise ValueError("请将 ZIP 导出到采集器数据目录之外")
+        with self.lock:
+            session = self.db.execute("SELECT * FROM sessions WHERE id=?", (session_id,)).fetchone()
+            if not session or session["state"] not in ("stopped", "interrupted"):
+                raise ValueError("只能导出已停止或中断的会话")
+            rows = self.db.execute("SELECT f.*,s.started_at FROM frames f JOIN sessions s ON s.id=f.session_id "
+                                   "WHERE session_id=? ORDER BY sequence", (session_id,)).fetchall()
+            manifest = {"kind": "wangchuan-capture-bundle", "schema_version": 1,
+                        "collector_id": self.collector_id, "session_id": session_id,
+                        "session_started_at": session["started_at"], "session_ended_at": session["ended_at"],
+                        "frames": [self._metadata(row) for row in rows], "expected_frames": len(rows)}
+        descriptor, name = tempfile.mkstemp(prefix=".export-", suffix=".zip", dir=output.parent)
+        os.close(descriptor)
+        try:
+            with zipfile.ZipFile(name, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as archive:
+                archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False).encode("utf-8"))
+                seen = set()
+                for row in rows:
+                    if row["sha256"] not in seen:
+                        archive.write(self.directory / row["path"], f"images/{row['sha256']}.png")
+                        seen.add(row["sha256"])
+            os.replace(name, output)
+        finally:
+            Path(name).unlink(missing_ok=True)

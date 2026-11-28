@@ -1,0 +1,108 @@
+# 数据、证据与判卷契约
+
+本文记录业务含义和不可破坏的约束。已实现字段与 HTTP 细节以模型、迁移和服务的 http://127.0.0.1:8765/docs 为准；不要把设计提案中的实体当作已发布 API。
+
+## 主库、文件与来源
+
+SQLite 是唯一结构化主库，源码项目默认使用 runtime-data/assistant.db。原始字节、裁剪和来源文档保存在文件系统，数据库保存相对路径、SHA-256、尺寸和出处。文件哈希表示内容相同，不等于同一对局；相同文件可有多个导入批次或来源引用。
+
+```text
+runtime-data/
+  assistant.db
+  evidence/                    原图
+  annotations/                 原始标注 JSON
+  assets/wiki/                 百科图片，按哈希分目录
+  assets/bp-crops/              标注与工作台实验裁剪
+  assets/sources/               不可变来源原文
+  features/wiki_sift_v1/        数字特征 NPZ 与索引元数据
+  grading-batches/              冻结预测及其裁剪
+  grading-analysis/            从实际判卷重算的分析与归档提案
+  reports/human-grading/       可再生成的离线判卷网页
+  wiki-vector-reports/         原始预测、评估与开销记录
+  capture/page-profiles.json   当前页面模板配置，校准原图在 assets/capture-pages/
+  capture/sessions/<id>/       会话清单与 groups/group-0001/ 原图套图
+  backups/                     一致性副本
+```
+
+samples/ 是原始样本输入目录，放入图片不会自动形成数据库证据或人物事实。文件引用必须解析在数据目录内，不按客户端提交的任意路径读取。文件名、声明 MIME、最高相似分或客户端 checks.ready 都不能代替服务校验。
+
+来源保留本地稳定名士 ID 与站点 ID／URL 的映射，站点 ID 不冒充官方游戏 ID。当前已审计来源是 [忘川百科](https://wcbk.top/) 的公开索引、详情、图片清单、九世灵与灵器数据；来源可读不表示账号 API、数值正确、全游戏完整或版本适用。原始出处保存在 catalog_sources，具体固定快照与哈希由 [catalog_snapshots.py](../backend/src/wangchuan/catalog_snapshots.py) 管理。
+
+技能等级／星级、单位、条件、发布时间和抓取时间分别保留；未知不补造。建议配装和战术观点不直接成为机制事实。个人实际配置需要单独采集并保存历史快照，识别人物不能自动填星级、敏捷或对手卡池。拥有某卡也不等于玩家愿意上场。
+
+## 已实现的记录层
+
+| 记录 | 权威用途 |
+| --- | --- |
+| characters、character_source_mappings、catalog_sources | 身份与来源映射 |
+| character_details、character_skills、catalog_items、visual_assets | 版本化百科原文及来源图片；不自动成为已审核规则 |
+| evidence、import_batches、import_items | 原图与导入关系；去重不增加独立样本 |
+| annotations、annotation_slots | 不可变标注版本、逐槽身份、原图坐标、备注与裁剪 |
+| jobs、recognition_runs | 候选实验输入、状态、失败原因和原始候选 |
+| recognition_reviews | 追加人工结论；与原始预测分开，不覆盖旧版本 |
+| capture_sessions、capture_groups、capture_frames | 0004：采集生命周期、待核对组和每次保存观察；复用 evidence，不自动成为 Match 或人物标签 |
+
+确认同一素材归属与启用识别参考是不同操作。[统一视觉素材目录](character-visual-roles.md) 仍是提案，当前不能把新判卷或未经确认候选直接写成已启用素材。
+
+## 持续采集与候选套图
+
+采集 session 是一次开始到停止的取图任务，不能当成一局。每条 capture_frame 记录原始 PNG 的 evidence_id／哈希、主机收到截图的 captured_at、发起请求的 capture_requested_at、页面候选／模板版本、归组建议和保存原因；game_time 为空。重复文件复用 evidence，但保底观察仍有独立 frame ID，不增加独立对局或独立识别样本数。
+
+会话状态为 running、reconnecting、stopping、stopped、interrupted、failed 或 limit_reached。停止请求返回 stopping 不表示线程已停；界面需等终态。服务重启不自动继续采集，上次活动任务标 interrupted。ADB 失败记录缺失时间段，恢复后另起候选组；时间邻近不能弥补断连期间丢失的画面。
+
+page_type 为 bp／versus／result／history／battle／unknown。页面分数是静态区域模板相似性，不是正确概率；BP 页不代表十人已锁定，更不证明完整逐手 BP。按页面顺序建议新组，所有组 status=needs_review；BP＋对阵＋结算只可标 candidate_set，仍不确认同局、身份或胜负。history 可能显示多局，因此不替代本局结果确认。边界附近画面可能在前一组，核对时应结合整段时间线。
+
+SQLite 是采集状态主库。停止时导出 manifest.json 及各组 group.json，网页清单下载包含全量记录，详情仅含最近 200 张。组目录 PNG 优先以硬链接复用 evidence，在不支持的文件系统上复制同一原始字节；不可修改任一原图副本，哈希异常会拒绝读取。单独分享某组时保留该组 PNG 和 group.json；恢复整个工作区应携带数据库、evidence 和 capture 目录。清单中的路径以数据根目录为基准，组内 PNG 可按 bundle_relative_path 的文件名定位。
+
+stored_bytes 是保守的截图预算用量，按保存记录累计原图字节及必要的组内复制字节；重复引用仍计入，不等同操作系统实占空间。达到预算／时长或预留磁盘空间不足时停止，不清理旧证据。观察间隔、保存间隔、页面变化留图、保底记录与识图调用次数分别衡量；模板无法分类时仍保存变化图，短于观察间隔的页面可能漏采。
+
+已实现接口为 POST /api/capture/discover、POST /api/capture/profiles、GET／POST /api/capture/sessions、GET /api/capture/sessions/{id}、POST .../{id}/stop、GET .../{id}/frames/{frame_id}/image 和 GET .../{id}/manifest。写请求复用本地会话令牌与来源检查；无任意 shell、文件路径、远程主机或游戏操作接口。
+
+## 独立采集器同步（0005）
+
+Windows采集器使用独立 queue.sqlite3 和 images/，不是Mac业务库副本。collector_id 首次创建后持久化；每个会话、保存观察使用独立UUID和递增sequence。原始PNG先落盘，再以SQLite事务加入待传队列；接收确认前不自动删图。客户端配置文件含可撤销设备凭据，只在本机用户数据目录，不进入ZIP、日志或Git。
+
+Mac新增 collector_devices、collector_pairings、collector_sessions、collector_frames，复用 evidence、capture_sessions／groups／frames。配对码10分钟有效且仅用一次；长期凭据只存哈希。网络接收app与本机网页分开，POST /v1/pair 使用一次性code，POST /v1/frames和/v1/sessions/finish 使用设备Bearer凭据。本机/api/collectors管理配对、撤销、接收状态和离线导入，写操作沿用本地会话保护。
+
+帧metadata严格包含 kind=wangchuan-capture-frame、schema_version=1、collector_id、session_id、frame_id、sequence、session_started_at、captured_at、elapsed_ms、image_sha256、page_hint。UUID、带时区时间、序号、PNG格式／像素／20MiB及实际SHA服务端重查；page_hint不确认页面或人物。观察幂等键为采集器＋会话＋帧UUID，来源序号另有唯一约束；相同键改变元数据返回409。只有原图与元数据耐久保存后才返回stored=true、frame_id和image_sha256，客户端三项均匹配才确认。
+
+finish须确认1..N帧无缺项及结束时间有效；Mac按来源sequence整理候选组，状态为receiving／received，与本机采集ACTIVE分开。received只表示声明的素材已收齐，不表示对局完整或结果已确认。Windows异常中断会话不自动发送finish；可导出现存素材。网络到达时间不能替代原始拍摄顺序。
+
+离线ZIP为 manifest.json（kind=wangchuan-capture-bundle、schema_version=1、采集器／会话／起止时间、expected_frames、frames）与 images/<sha256>.png。无数据库、凭据或任意路径。导入逐张校验／提交，异常保留已接收部分，可重试；同网络回传共享幂等键。上限20000帧、单图20MiB、manifest16MiB、解压总量8GiB；拒绝重复路径、链接、加密及额外内容。实现定义见 [collector_protocol.py](../backend/src/wangchuan/collector_protocol.py)。
+
+## BP 图像与时间语义
+
+坐标基于原图，原点左上，整数 xyxy，右下边界不包含。保留原图尺寸与版本；不能直接使用聊天缩放预览坐标。页面类型、每侧屏幕槽位、我方侧、名士 ID 与各自第几选分别保存。
+
+当前已确认五选五 BP 完成页：屏幕左侧从左到右对应第 5→1 选，右侧对应第 1→5 选。屏幕左侧不恒等于我方。规则只用于适用玩法／页面，不能套到对决卡面、战绩头像或战斗站位；全局交替步骤和当时公开信息仍需独立证据。
+
+阵容、各自顺序、Ban、全局步骤、可见时序五个维度各标 complete／partial／unknown。完整阵容与各自顺序不等于 full_bp。历史战斗回放不含 BP，不能补造逐手时间线；行动条顺序也不能反推精确敏捷。
+
+实际对局时间、拍摄时间、采集／导入时间分开。相对时间、转发后的文件时间不充当精确开局时间。对手同名、同头像或同阵容可能出现多次，跨页面关联优先用可见对局 ID，再结合时间、区服和阵容；含糊时保留候选，不按文件排列强行合并。
+
+## 人工标注与工作台复核
+
+标注导入必须核对原图哈希／尺寸／大小、十槽唯一性、坐标、ID／姓名、选序与侧别映射。draft 不能冒充已确认；未知身份留空并说明原因。source_only／source_mapped、候选与 human_confirmed 的状态不能混用。
+
+同一标注原文重复提交返回原记录；同图修改标注生成新修订，复用证据。人物图像外观按注记保留，不从“照影”自动补具体主题名称。candidate_character_id 和人工确认的 character_id 分开，旧预测不被人工修改覆盖。
+
+工作台按 expected_revision 检查并发修改，冲突返回 409；追加复核后再次修改需要重新检查裁剪。十槽全部复核后才可导出标准标注，新归档默认不启用生产模板。当前有效接口覆盖图片／目录、annotations、recognition/runs、逐槽 reviews 和 annotation 导出；尚无完整 Match、结果关联或实时推荐接口。
+
+## 离线判卷格式与统计
+
+离线网页与工作台是两条不同存储路径。网页仅在本页内存保存判卷，用户必须导出进度 JSON；重新打开后导入同批文件续判，不会自动写库。判卷页面位于 [运行产物目录](../runtime-data/reports/human-grading/grading.html)，由 [生成器](../tools/build_grading_page.py) 生成。
+
+判卷文件 kind=wiki-vector-grading、schema_version=1，包含 batch_id、prediction_fingerprint、source_fingerprints、judgments、drafts、history 和 revision。导入必须与冻结批次及原图指纹匹配；统计由逐题记录重算，不信任导出文件中的可编辑汇总。
+
+| 人工结果 | 计分与素材处理 |
+| --- | --- |
+| correct | 人明确接受第一候选；需裁剪可判，可作为身份归档提案 |
+| wrong | 首候选错误；有正确 ID 才能算 Top3 真值覆盖和提出角色归属 |
+| unknown | 人无法确定，保留原因，不当作机器正确或错误 |
+| bad_crop | 定位或可见性问题，保留原因，不归档成角色素材 |
+
+首候选一致率分母只有 correct＋wrong；Top3 分母只有其中明确给出正确 ID 的记录；unknown 与 bad_crop 单列。几何通过、未判、重复题目均不能自动算对。修改已判内容后重新待判，保留历史；过期、异批或矛盾导入应拒绝并保留当前进度。
+
+分析分别报告页面、区域类型、清晰度及 cohort。cohort 区分新上传、旧未标注、旧标注回归与近重复；这些只是探索性分组，不是已确认对局 ID。人数、素材数、区域数与独立对局数分别统计。
+
+当前源码是格式的可执行定义：[标注校验](../backend/src/wangchuan/annotation_types.py)、[判卷引擎](../tools/grading_state.js)、[分析工具](../tools/analyze_grading_results.cjs)。参考启用与入库演进见 [视觉素材设计](character-visual-roles.md)。

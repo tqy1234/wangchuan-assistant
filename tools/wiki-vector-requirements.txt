@@ -1,0 +1,5 @@
+# Optional offline experiment only; the normal web service does not import these modules.
+# Versions used in the recorded Linux experiment. Reuse the existing project environment.
+numpy==2.2.6
+opencv-python-headless==5.0.0.93
+Pillow==12.3.0
