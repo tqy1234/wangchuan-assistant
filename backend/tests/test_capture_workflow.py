@@ -76,7 +76,7 @@ def test_dedup_heartbeat_and_group_images_are_original(capture, settings):
         assert len(session.scalars(select(Evidence)).all()) == 1
     service.stop(sid)
     path = settings.data_dir / 'capture/sessions' / sid / 'manifest.json'
-    manifest = json.loads(path.read_text())
+    manifest = json.loads(path.read_text(encoding='utf-8'))
     assert manifest['session']['observed_frames'] == 3
     assert manifest['session']['saved_frames'] == 2
     assert manifest['match_confirmation'] == 'unreviewed'

@@ -272,6 +272,17 @@ def test_windows_known_mumu_path_is_checked_without_scanning(monkeypatch, tmp_pa
     assert MuMuAdb(runner=FakeRunner(ONLINE)).discover()["executable"] == str(executable)
 
 
+def test_windows_mumu_nx_registry_path_is_checked(monkeypatch, tmp_path):
+    install_dir = tmp_path / "MuMuPlayer"
+    executable = install_dir / "nx_main/adb.exe"
+    executable.parent.mkdir(parents=True)
+    executable.touch()
+    monkeypatch.setattr(adb, "os", SimpleNamespace(name="nt", environ={}))
+    monkeypatch.setattr(adb, "_mumu_registry_dirs", lambda: [install_dir])
+    candidates = [path for path in adb._mumu_candidates() if path == executable]
+    assert candidates == [executable]
+
+
 @pytest.mark.parametrize("pixel_limit", [2, 5])
 def test_screenshot_rejects_excessive_pixel_dimensions(monkeypatch, executable, image_png, pixel_limit):
     monkeypatch.setattr(adb, "MAX_IMAGE_PIXELS", pixel_limit)

@@ -285,7 +285,12 @@ def test_evidence_symlink_escape_is_rejected(receiver, tmp_path):
     meta = metadata(cid)
     outside = tmp_path / 'outside'
     outside.mkdir()
-    (receiver.settings.data_dir / 'evidence' / meta['image_sha256'][:2]).symlink_to(outside, target_is_directory=True)
+    link = receiver.settings.data_dir / 'evidence' / meta['image_sha256'][:2]
+    try:
+        link.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        import _winapi
+        _winapi.CreateJunction(str(outside), str(link))
     problem(409, lambda: receiver.receive(token, meta, png()))
     assert list(outside.iterdir()) == []
     assert rows(receiver, CaptureFrame) == []
