@@ -12,7 +12,7 @@ python3 start.py --no-install --no-build --receiver-host 你的Mac局域网IP
 
 主站网页始终打开 http://127.0.0.1:8765 。Windows 接收入口为 http://你的Mac局域网IP:8766，只提供配对、原图接收与会话确认，不提供主站会话令牌。若两台机器不在同一网络，可使用私有组网地址。接收入口的普通 HTTP 只用于可信局域网／私有组网；不直接发布到公网。Mac 防火墙需允许该接收端口。省略 --receiver-host 时不监听远端，但仍可离线导入。
 
-首次获取 GitHub 源码后，Mac 需要 Python 3.11—3.13（建议3.12）和 Node.js 22／24 LTS 构建网页。后续更新前端需去掉 --no-build。数据默认 runtime-data/，可用 WANGCHUAN_DATA_DIR 覆盖。启动会增量迁移到0005；不要跨系统复制 .venv／node_modules，不共享运行中的 SQLite。
+首次获取 GitHub 源码后，Mac 需要 Python 3.11—3.13（建议3.12）和 Node.js 22／24 LTS 构建网页。后续更新前端需去掉 --no-build。Windows 双击 start-windows.cmd 时，若系统没有 Node.js 22／24，会自动下载官方 Node.js 22 到项目 .node 再构建网页；采集器入口不需要 Node。数据默认 runtime-data/，可用 WANGCHUAN_DATA_DIR 覆盖。启动会增量迁移到0005；不要跨系统复制 .venv／node_modules，不共享运行中的 SQLite。
 
 ## Windows 采集器
 
@@ -20,7 +20,7 @@ python3 start.py --no-install --no-build --receiver-host 你的Mac局域网IP
 
 暂时没有 EXE 时，Windows 安装 Python 3.12，获取仓库源码或下载源码 ZIP，解压后双击 start-collector-windows.cmd。它自动准备本机 .venv，只安装 Pillow 和 platformdirs，复用 MuMu 自带 ADB；无需名士图库、完整后端、Node 或 React 构建。找不到 ADB 时可在启动前设置 WANGCHUAN_ADB 为 MuMu 自带 adb.exe 的实际绝对路径。
 
-启动 MuMu 和游戏、开启 ADB。在 Mac 网页“Windows 接入”生成一次性配对码（10分钟有效）。Windows 采集器填写 Mac 接收地址与配对码，配对后发现／选择模拟器并开始采集。Mac 离线不影响本地取图；恢复连接后自动重试。配对凭据只在 Windows 用户数据目录保存，可在 Mac 撤销。不要把凭据发到 GitHub。
+启动 MuMu 和游戏、开启 ADB。在 Mac 网页“Windows 接入”生成一次性配对码（10分钟有效）。Windows 采集器填写 Mac 接收地址与配对码，配对后发现／选择模拟器并开始采集。多开时下拉列表用 MuMu 窗口名区分实例，不列出无法对应到窗口的额外端口。Mac 离线不影响本地取图；恢复连接后自动重试。配对凭据只在 Windows 用户数据目录保存，可在 Mac 撤销。不要把凭据发到 GitHub。
 
 默认每2秒观察、变化画面至少间隔6秒保存、静止30秒保底；最长4小时，本地 PNG 累计预算4 GiB，包含以前保留的图片。达到上限停止，不自动清理尚未回传的数据。采集器默认数据目录为 %LOCALAPPDATA%\WangchuanCollector。首次先验证5—10分钟截图和传输，再做2—3小时实机长跑。短暂页面可能漏采，尚未承诺自动完整。
 

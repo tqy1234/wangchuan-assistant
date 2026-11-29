@@ -101,6 +101,45 @@ def test_connect_attempts_only_fixed_loopback_ports(executable):
     assert all(call[1:] == (adb.CONNECT_TIMEOUT, adb.MAX_DEVICES_BYTES) for call in runner.calls[1:-1])
 
 
+def test_window_names_keep_one_entry_per_running_instance(executable, monkeypatch):
+    monkeypatch.setattr(adb, "_mumu_window_names", lambda _executable: {16384: "甲", 16416: "乙"})
+    listed = HEADER + (
+        b"127.0.0.1:16416 device model:SM_S9280\n"
+        b"127.0.0.1:7555 device model:SM_S9280\n"
+        b"127.0.0.1:16384 device model:V2344A\n"
+    )
+    runner = FakeRunner(listed)
+    report = MuMuAdb(executable, runner).discover()
+    assert [(item["id"], item["label"]) for item in report["devices"]] == [
+        ("127.0.0.1:16384", "甲 (127.0.0.1:16384)"),
+        ("127.0.0.1:16416", "乙 (127.0.0.1:16416)"),
+    ]
+    assert report["message"] == "已发现 2 台在线模拟器"
+    assert runner.calls == [([str(executable), "devices", "-l"], adb.DEVICES_TIMEOUT, adb.MAX_DEVICES_BYTES)]
+
+
+def test_running_instances_are_all_connected(executable, monkeypatch):
+    monkeypatch.setattr(adb, "_mumu_window_names", lambda _executable: {16384: "甲", 16416: "乙"})
+    online = HEADER + b"127.0.0.1:16384 device model:A\n127.0.0.1:16416 device model:B\n"
+    runner = FakeRunner(HEADER, b"connected to 127.0.0.1:16384\n", b"connected to 127.0.0.1:16416\n", online)
+    report = MuMuAdb(executable, runner).discover()
+    assert [item["label"] for item in report["devices"]] == [
+        "甲 (127.0.0.1:16384)", "乙 (127.0.0.1:16416)",
+    ]
+    assert [call[0][1:] for call in runner.calls] == [
+        ["devices", "-l"], ["connect", "127.0.0.1:16384"], ["connect", "127.0.0.1:16416"], ["devices", "-l"],
+    ]
+
+
+def test_mumu_info_uses_only_started_instances():
+    assert adb._names_from_mumu_info({
+        "0": {"index": "0", "name": " 甲\n", "adb_port": 16384, "is_android_started": True},
+        "1": {"index": "1", "name": "乙", "adb_port": 16416, "is_android_started": False},
+        "2": {"index": "2", "name": "", "adb_port": "16448", "is_android_started": True},
+        "3": {"name": "坏端口", "adb_port": True},
+    }) == {16384: "甲", 16448: "MuMu 2"}
+
+
 def test_connect_stops_as_soon_as_online_device_is_found(executable):
     runner = FakeRunner(HEADER, b"connected to 127.0.0.1:7555\n", ONLINE)
     report = MuMuAdb(executable, runner).discover()
