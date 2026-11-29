@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-FORBIDDEN_PARTS = {'samples', 'runtime-data', '.firecrawl', '.venv', 'node_modules', '__pycache__', '.claude'}
+FORBIDDEN_PARTS = {'samples', 'runtime-data', '.firecrawl', '.venv', '.node', 'node_modules', '__pycache__', '.claude'}
 ROOT_FILES = {'README.md', '.gitignore', '.python-version', 'start.py', 'start_collector.py', 'start-windows.cmd',
               'start-capture-windows.cmd', 'start-collector-windows.cmd', 'publish-github-macos.command'}
 FOLDERS = {'backend', 'frontend', 'collector', 'tools', 'docs', '.github'}

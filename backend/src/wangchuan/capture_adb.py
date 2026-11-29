@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ipaddress
+import json
 import os
 import re
 import shutil
@@ -121,6 +122,72 @@ def _safe_device_id(value: str) -> bool:
         return ipaddress.ip_address(match[1]).is_loopback
     except ValueError:
         return False
+
+
+def _device_port(serial: str) -> int | None:
+    match = re.fullmatch(r"(?:localhost|127(?:\.[0-9]{1,3}){3}|\[::1\]):([0-9]{1,5})", serial)
+    if not match:
+        return None
+    port = int(match[1])
+    return port if 0 < port <= 65535 else None
+
+
+def _names_from_mumu_info(payload) -> dict[int, str]:
+    """Map a running instance's ADB port to its MuMu window name."""
+    items = payload.values() if isinstance(payload, dict) else payload
+    if not isinstance(items, (list, tuple)) and not isinstance(payload, dict):
+        return {}
+    names: dict[int, str] = {}
+    for item in items:
+        if not isinstance(item, dict) or item.get("is_android_started") is False:
+            continue
+        port = item.get("adb_port")
+        if isinstance(port, str) and port.isdigit():
+            port = int(port)
+        if not isinstance(port, int) or isinstance(port, bool) or not 0 < port <= 65535:
+            continue
+        raw_name = item.get("name")
+        name = ""
+        if isinstance(raw_name, str):
+            name = "".join(ch for ch in raw_name if ch.isprintable()).strip()[:40]
+        names[port] = name or f"MuMu {item.get('index', port)}"
+    return names
+
+
+def _mumu_window_names(executable: Path) -> dict[int, str]:
+    """Best-effort. Missing or unreadable manager output leaves the model labels unchanged."""
+    candidates = (executable.with_name("MuMuManager.exe"), executable.parent.parent / "nx_main" / "MuMuManager.exe")
+    manager = next((path for path in candidates if path.is_file()), None)
+    if manager is None:
+        return {}
+    try:
+        result = _run_bounded([str(manager), "info", "-v", "all"], timeout=3, max_output=256 * 1024)
+    except (AdbProblem, OSError, subprocess.SubprocessError):
+        return {}
+    if result.returncode != 0:
+        return {}
+    try:
+        return _names_from_mumu_info(json.loads(result.stdout.decode("utf-8")))
+    except (UnicodeError, json.JSONDecodeError, ValueError):
+        return {}
+
+
+def _with_window_names(devices: list[dict[str, str]], names: dict[int, str]) -> list[dict[str, str]]:
+    """Keep one entry per running MuMu window. A legacy extra port such as 7555 is not a second window."""
+    if not names:
+        return devices
+    kept = []
+    for device in devices:
+        port = _device_port(device["id"])
+        if port is None:
+            kept.append(device)
+            continue
+        if port not in names:
+            continue
+        device["label"] = f"{names[port]} ({device['id']})"
+        kept.append(device)
+    kept.sort(key=lambda device: (_device_port(device["id"]) or 0, device["id"]))
+    return kept
 
 
 def _parse_devices(raw: bytes) -> list[dict[str, str]]:
@@ -265,7 +332,25 @@ class MuMuAdb:
                 if self._executable is None:
                     raise AdbProblem("未找到 ADB，请启动 MuMu 或设置 WANGCHUAN_ADB 绝对路径")
                 devices = self._devices()
-                if not self._online:
+                names = _mumu_window_names(self._executable)
+                if names:
+                    tried = False
+                    for port in names:
+                        if f"127.0.0.1:{port}" in self._online:
+                            continue
+                        tried = True
+                        try:
+                            self._command(
+                                ["connect", f"127.0.0.1:{port}"],
+                                timeout=CONNECT_TIMEOUT, max_output=MAX_DEVICES_BYTES,
+                            )
+                        except AdbProblem:
+                            continue
+                    if tried:
+                        devices = self._devices()
+                    devices = _with_window_names(devices, names)
+                    self._online = frozenset(item["id"] for item in devices if item["state"] == "device")
+                elif not self._online:
                     for port in CONNECT_PORTS:
                         try:
                             reply = self._command(

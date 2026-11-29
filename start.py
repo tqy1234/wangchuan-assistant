@@ -3,17 +3,20 @@ from __future__ import annotations
 
 import argparse
 import json
-import shutil
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "tools"))
-from project_environment import inspect_environment, prepare_venv
+from project_environment import ensure_node, inspect_environment, prepare_venv
 
 
 def run(arguments: list[str], cwd: Path = ROOT) -> None:
+    # npm on Windows is npm.cmd; CreateProcess cannot execute it directly.
+    if os.name == "nt" and arguments and arguments[0].lower().endswith((".cmd", ".bat")):
+        arguments = ["cmd.exe", "/d", "/c", *arguments]
     subprocess.run(arguments, cwd=cwd, check=True)
 
 
@@ -45,12 +48,7 @@ def main() -> None:
         run([str(python), "-m", "pytest"], ROOT / "backend")
         run([str(python), "-I", str(ROOT / "tools/test_base_database.py")])
     if not args.no_build:
-        node, npm = shutil.which("node"), shutil.which("npm")
-        if not node or not npm:
-            raise ValueError("构建网页需要 Node.js 22/24 LTS；已有打包网页可加 --no-build 启动。")
-        version = subprocess.check_output([node, "--version"], text=True).strip().lstrip("v")
-        if tuple(int(piece) for piece in version.split(".")[:2]) < (20, 19):
-            raise ValueError("Node.js 版本过低，请使用 22 或 24 LTS。")
+        _node, npm = ensure_node(ROOT)
         if not args.no_install:
             run([npm, "ci" if (ROOT / "frontend/package-lock.json").exists() else "install"], ROOT / "frontend")
         run([npm, "run", "build"], ROOT / "frontend")

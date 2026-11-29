@@ -61,7 +61,7 @@ API／页面适配器调用应用用例，业务状态与文件处理保持分�
 
 服务仅监听回环地址，校验 Host、浏览器 Origin 和写请求会话令牌；普通网页不直接执行 ADB。采集接口仅接已发现的本机实例 ID 和受约束选项，不接受任意路径、shell／ADB 命令或游戏点击；ADB 路径由本机发现或启动环境配置。
 
-环境由 [start.py](../start.py) 自动准备并复用。源码迁移携带锁文件与 runtime-data；目标机器重建本机 .venv，不跨系统复制虚拟环境或 node_modules。数据路径由 [local_paths.py](../backend/src/wangchuan/local_paths.py) 定义，可通过 WANGCHUAN_DATA_DIR 覆盖。
+环境由 [start.py](../start.py) 自动准备并复用。源码迁移携带锁文件与 runtime-data；目标机器重建本机 .venv，不跨系统复制虚拟环境或 node_modules。Windows 上若没有 Node.js 22/24，start.py 会把官方 Node.js 22 解压到项目 .node，不改系统安装。数据路径由 [local_paths.py](../backend/src/wangchuan/local_paths.py) 定义，可通过 WANGCHUAN_DATA_DIR 覆盖。
 
 ## Mac 主站与 Windows 采集端
 
