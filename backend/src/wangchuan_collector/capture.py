@@ -115,7 +115,12 @@ class Recorder:
 
     def _room(self, size: int):
         over = self.store.image_bytes + size - self.policy.budget_bytes
-        if over > 0 and self.store.reclaim(over) < over:
+        if over <= 0:
+            return
+        if not self.store.release_acked():
+            raise LimitReached("达到本地 PNG 容量上限（默认 4 GiB），已停止；自动清理已同步截图已关闭，"
+                               "本机截图全部保留，可在界面重新开启")
+        if self.store.reclaim(over) < over:
             raise LimitReached("达到本地 PNG 容量上限（默认 4 GiB），且没有可清理的已同步截图"
                                "（正在导出的会话不清理），已停止；请先同步或导出")
 

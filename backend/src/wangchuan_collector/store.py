@@ -95,6 +95,7 @@ class Store:
                 session_id TEXT PRIMARY KEY REFERENCES sessions(id), frame_id TEXT NOT NULL,
                 captured_at TEXT NOT NULL, elapsed_ms INTEGER NOT NULL, path TEXT NOT NULL,
                 sha256 TEXT NOT NULL, page_hint TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         """)
         columns = {row[1] for row in self.db.execute("PRAGMA table_info(frames)")}
         with self.db:
@@ -123,6 +124,16 @@ class Store:
             atomic_write(self.directory / "config.json", json.dumps({
                 "server": server, "token": token,
             }).encode("utf-8"))
+
+    def release_acked(self) -> bool:
+        """Whether a full budget may free local PNGs the receiver confirmed. On unless switched off."""
+        with self.lock:
+            row = self.db.execute("SELECT value FROM settings WHERE key='release_acked'").fetchone()
+            return row is None or row["value"] == "1"
+
+    def set_release_acked(self, enabled: bool):
+        with self.lock, self.db:
+            self.db.execute("INSERT OR REPLACE INTO settings VALUES ('release_acked',?)", ("1" if enabled else "0",))
 
     def recover(self):
         """Call only after acquiring instance_lock; never manufacture completion."""

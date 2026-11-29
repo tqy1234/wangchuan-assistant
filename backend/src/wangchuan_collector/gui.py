@@ -14,8 +14,8 @@ from .transport import HttpTransport
 def run_gui(store, adb, recorder, sync, config):
     root = tk.Tk()
     root.title("忘川 · MuMu 独立采集器")
-    root.geometry("750x680")
-    root.minsize(650, 650)
+    root.geometry("750x710")
+    root.minsize(650, 680)
     root.option_add("*Font", "{Microsoft YaHei UI} 10")
     frame = ttk.Frame(root, padding=20)
     frame.pack(fill="both", expand=True)
@@ -31,6 +31,7 @@ def run_gui(store, adb, recorder, sync, config):
     notice = tk.StringVar(value="启动 MuMu 后，先发现并选择设备。")
     server = tk.StringVar(value=config.get("server", "http://"))
     code = tk.StringVar()
+    release = tk.BooleanVar(value=store.release_acked())
 
     ttk.Label(frame, text="忘川 · 连续游戏采集", font=("Microsoft YaHei UI", 17, "bold")).grid(
         row=0, column=0, columnspan=3, sticky="w", pady=(0, 16))
@@ -74,10 +75,26 @@ def run_gui(store, adb, recorder, sync, config):
     ttk.Button(controls, text="停止采集", command=recorder.stop).pack(side="left")
     ttk.Label(frame, textvariable=capture_status, wraplength=680).grid(
         row=3, column=0, columnspan=3, sticky="w", pady=(0, 8))
-    ttk.Label(frame, text="每 2 秒观察 · 变化帧至少间隔 6 秒 · 静止画面每 30 秒保留 · 已校准的战斗页约每分钟 1 张\n"
-                         "每次会话最多 4 小时；本地 PNG 总量上限 4 GiB。空间不足时先清理 Mac 已确认的截图，"
-                         "未确认的截图不会删除。",
-              wraplength=680).grid(row=4, column=0, columnspan=3, sticky="w", pady=(0, 8))
+    limits = ttk.Frame(frame)
+    limits.grid(row=4, column=0, columnspan=3, sticky="w", pady=(0, 8))
+    ttk.Label(limits, text="每 2 秒观察 · 变化帧至少间隔 6 秒 · 静止画面每 30 秒保留 · 已校准的战斗页约每分钟 1 张\n"
+                           "每次会话最多 4 小时；本地 PNG 总量上限 4 GiB。未确认的截图任何情况下都不会删除。",
+              wraplength=680).pack(anchor="w")
+
+    def retention():
+        # One-row write on a click; done here so the box can never disagree with the store.
+        try:
+            store.set_release_acked(release.get())
+        except Exception:
+            release.set(not release.get())
+            notice.set("清理设置未保存；请保留数据目录后重试。")
+        else:
+            notice.set("空间不足时将先清理 Mac 已确认的截图；清理过的会话不能再导出 ZIP。" if release.get()
+                       else "已关闭自动清理：本机截图全部保留，空间达到上限时直接停止采集。")
+
+    ttk.Checkbutton(limits, variable=release, command=retention,
+                    text="空间不足时自动清理 Mac 已确认的截图（清理过的会话不能再导出 ZIP；关闭则达到上限即停止）"
+                    ).pack(anchor="w", pady=(4, 0))
     templates = ttk.Frame(frame)
     templates.grid(row=5, column=0, columnspan=3, sticky="w")
     ttk.Label(templates, text="页面模板").pack(side="left")

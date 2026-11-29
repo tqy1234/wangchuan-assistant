@@ -620,6 +620,26 @@ class CollectorTests(unittest.TestCase):
         self.store.recover()  # Idempotent.
         self.assertEqual(self.released(session), [1, 1, 0])
 
+    def test_17_release_of_confirmed_images_can_be_switched_off(self):
+        synced, live = self.acked_session(), self.session()
+        self.assertTrue(self.store.release_acked())  # On unless the user switches it off.
+        self.store.set_release_acked(False)
+        self.store.close()
+        self.store = Store(self.root / "data")
+        self.assertFalse(self.store.release_acked())  # The choice survives a restart.
+        recorder = Recorder(self.store, None, policy=Policy(budget_bytes=self.store.image_bytes))
+        recorder.session_id = live
+        with self.assertRaises(LimitReached) as stopped:
+            recorder.observe(png(), 0, START)
+        self.assertIn("已关闭", str(stopped.exception))
+        self.assertEqual((self.released(synced), self.store.image_bytes), ([0], len(png())))
+        self.store.export(synced, self.root / "kept.zip")  # Nothing was released, so it still exports.
+        with zipfile.ZipFile(self.root / "kept.zip") as archive:
+            self.assertEqual(archive.read(f"images/{hashlib.sha256(png()).hexdigest()}.png"), png())
+        self.store.set_release_acked(True)
+        self.assertTrue(recorder.observe(png(), 10, START))  # Takes effect without a restart.
+        self.assertEqual(self.released(synced), [1])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
