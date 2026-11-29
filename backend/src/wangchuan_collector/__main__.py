@@ -21,7 +21,7 @@ def main(argv=None) -> int:
     modes.add_argument("--sync-once", action="store_true", help="使用已配对配置同步本地队列，失败留待重试")
     modes.add_argument("--export", nargs=2, metavar=("SESSIONID", "OUTPUT"), help="导出已停止或中断会话")
     modes.add_argument("--calibrate", nargs=2, metavar=("PAGE", "PNG"),
-                       help="用一张本机截图保存页面模板；PAGE 为 battle 或 versus")
+                       help="用一张本机截图保存页面模板；PAGE 为 battle、versus、lobby 或 friends")
     args = parser.parse_args(argv)
     store = None
     try:

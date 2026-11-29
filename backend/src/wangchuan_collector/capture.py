@@ -1,4 +1,4 @@
-"""Read-only sampling with Pillow MAE, local page hints and explicit retention limits."""
+"""Read-only sampling with Pillow MAE, local/built-in page hints and explicit retention limits."""
 from __future__ import annotations
 
 import json
@@ -18,6 +18,9 @@ from .store import utc_now
 # One best original per run of these pages, kept in the store's provisional slot until
 # the page ends. BP and result pages join once they have validated local templates.
 KEY_PAGES = ("versus",)
+# Local idle hints ('lobby', 'friends') control sampling only; wire metadata stays v1-compatible.
+WIRE_HINTS = frozenset({"unknown", "bp", "versus", "battle", "result", "history"})
+THIN_FAMILIES = {"battle": "battle", "lobby": "idle", "friends": "idle"}
 
 
 @dataclass(frozen=True)
@@ -27,6 +30,8 @@ class Policy:
     changed_seconds: float = 6
     fallback_seconds: float = 30
     battle_seconds: float = 60
+    idle_seconds: float = 60
+    battle_exit_misses: int = 3
     duration_seconds: float = 4 * 60 * 60
     budget_bytes: int = 4 * 1024**3
     timeline_bytes: int = 512 * 1024**2
@@ -95,9 +100,15 @@ class Recorder:
     def _reset(self):
         self.last_small = None
         self.last_saved_ms = 0
-        self.held = None  # (64x36 signature, elapsed_ms, score) of the provisional key frame
-        self.battle_hits = self.battle_misses = 0
-        self.battle_marked = False
+        self.held = None  # (kind, 64x36 signature, elapsed_ms, score) where kind is 'key' or 'exit'
+        self.thin_family = None
+        self.thin_hits = self.thin_misses = 0
+        self.thin_marked = False
+
+    def _promote_held(self):
+        if self.held:
+            self.store.promote_held(self.session_id)
+            self.last_small, self.last_saved_ms, self.held = self.held[1], self.held[2], None
 
     @property
     def active(self):
@@ -134,47 +145,82 @@ class Recorder:
             rgb = image.convert("RGB")
         small = rgb.convert("L").resize((64, 36), Image.Resampling.BILINEAR)
         page, score = self.pages.classify(rgb)
-        if page == "battle":
-            self.battle_hits, self.battle_misses = self.battle_hits + 1, 0
-        else:
-            self.battle_misses += 1
-            if self.battle_misses >= 2:
-                self.battle_hits, self.battle_marked = 0, False
+        wire_hint = page if page in WIRE_HINTS else "unknown"
+        family = THIN_FAMILIES.get(page)
+
+        # Returning to battle proves a held unknown frame was a mid-battle cutscene or damage spike.
+        if page == "battle" and self.held and self.held[0] == "exit":
+            self.store.drop_held(self.session_id)
+            self.held = None
+
+        if family is not None:
+            if self.thin_family == family:
+                self.thin_hits, self.thin_misses = self.thin_hits + 1, 0
+            else:
+                if self.held and self.held[0] == "exit":
+                    self._promote_held()
+                self.thin_family, self.thin_hits, self.thin_misses, self.thin_marked = family, 1, 0, False
+        elif page != "unknown":
+            if self.held and self.held[0] == "exit":
+                self._promote_held()
+            self.thin_family, self.thin_hits, self.thin_misses, self.thin_marked = None, 0, 0, False
+        elif self.thin_family is not None:
+            self.thin_misses += 1
+            limit = self.policy.battle_exit_misses if self.thin_family == "battle" else 2
+            if self.thin_misses >= limit:
+                if self.held and self.held[0] == "exit":
+                    self._promote_held()
+                self.thin_family, self.thin_hits, self.thin_misses, self.thin_marked = None, 0, 0, False
+
         action = "skipped"
         if page in KEY_PAGES:
-            if self.held is None or score > self.held[2]:
+            if self.held and self.held[0] != "key":
+                self._promote_held()
+            if self.held is None or score > self.held[3]:
                 self._room(len(raw))
-                self.store.hold_frame(self.session_id, raw, captured_at, elapsed_ms, page)
-                self.held, action = (small, elapsed_ms, score), "held"
+                self.store.hold_frame(self.session_id, raw, captured_at, elapsed_ms, wire_hint)
+                self.held, action = ("key", small, elapsed_ms, score), "held"
             mae = None
+        elif self.thin_family == "battle" and self.thin_marked and page == "unknown":
+            # Hold the first post-battle candidate: dropped if battle resumes, promoted if battle ended.
+            elapsed = elapsed_ms - self.last_saved_ms
+            mae = ImageStat.Stat(ImageChops.difference(small, self.last_small)).mean[0]
+            if self.held is None and (elapsed >= self.policy.fallback_seconds * 1000
+                                      or (elapsed >= self.policy.changed_seconds * 1000
+                                          and mae >= self.policy.mae_threshold)):
+                self._room(len(raw))
+                self.store.hold_frame(self.session_id, raw, captured_at, elapsed_ms, "unknown")
+                self.held, action = ("exit", small, elapsed_ms, 0.), "held"
         else:
-            if self.held:
+            if self.held and self.held[0] == "key":
                 # The key page ended: its best frame gets the next sequence before anything later.
-                self.store.promote_held(self.session_id)
-                self.last_small, self.last_saved_ms, self.held = self.held[0], self.held[1], None
+                self._promote_held()
             elapsed = elapsed_ms - self.last_saved_ms
             mae = (None if self.last_small is None else
                    ImageStat.Stat(ImageChops.difference(small, self.last_small)).mean[0])
-            if page == "battle" and self.battle_hits >= 2:
-                # Only frames recognised as battle are thinned; an unsure frame keeps the ordinary policy.
-                wanted = not self.battle_marked or elapsed >= self.policy.battle_seconds * 1000
+            in_thin = self.thin_family is not None and page != "unknown" and (
+                self.thin_hits >= 2 or self.thin_marked)
+            if in_thin:
+                span = self.policy.battle_seconds if self.thin_family == "battle" else self.policy.idle_seconds
+                wanted = not self.thin_marked or elapsed >= span * 1000
             else:
                 wanted = (mae is None or elapsed >= self.policy.fallback_seconds * 1000
                           or (elapsed >= self.policy.changed_seconds * 1000 and mae >= self.policy.mae_threshold))
             if wanted:
                 self._room(len(raw))
-                self.store.save_frame(self.session_id, raw, captured_at, elapsed_ms, page)
+                self.store.save_frame(self.session_id, raw, captured_at, elapsed_ms, wire_hint)
                 self.last_small, self.last_saved_ms, action = small, elapsed_ms, "saved"
-                self.battle_marked = self.battle_marked or page == "battle"
+                if self.thin_family is not None and page != "unknown":
+                    self.thin_marked = True
         self.timeline.record(self.session_id, rgb, {
             "elapsed_ms": elapsed_ms, "captured_at": captured_at, "page": page, "score": score,
             "mae": None if mae is None else round(mae, 2), "action": action})
         return action == "saved"
 
     def _running(self) -> str:
-        ready = self.pages.ready()
-        hint = ("战斗降频与对决页保留已启用" if {"battle", "versus"} <= ready
-                else "页面模板未校准完整，未校准的页面按变化帧保存")
+        active = self.pages.active()
+        hint = ("战斗／大厅降频与对决页保留已启用" if {"battle", "versus", "lobby"} <= active
+                else "部分页面模板未启用，未识别的页面按变化帧保存")
         return f"正在采集；{hint}；上限：4 小时 / 本地 PNG 总量 4 GiB"
 
     def run(self, device_id: str):
@@ -203,7 +249,8 @@ class Recorder:
                     self.status = "截图暂时失败；正在重试本机 MuMu，已有截图保留"
                     rediscover = True
                 # Watch a key page closely so its best frame and its end are not missed.
-                interval = self.policy.key_observe_seconds if self.held else self.policy.observe_seconds
+                interval = (self.policy.key_observe_seconds if self.held and self.held[0] == "key"
+                            else self.policy.observe_seconds)
                 self.stop_event.wait(max(0, interval - (self.clock() - observation_started)))
             self.status = "已明确停止采集；待传数据保留"
         except LimitReached as exc:
