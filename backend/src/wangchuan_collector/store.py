@@ -90,8 +90,18 @@ class Store:
                 sequence INTEGER NOT NULL, captured_at TEXT NOT NULL,
                 elapsed_ms INTEGER NOT NULL, path TEXT NOT NULL, sha256 TEXT NOT NULL,
                 acked INTEGER NOT NULL DEFAULT 0, UNIQUE(session_id, sequence));
+            CREATE TABLE IF NOT EXISTS held (
+                session_id TEXT PRIMARY KEY REFERENCES sessions(id), frame_id TEXT NOT NULL,
+                captured_at TEXT NOT NULL, elapsed_ms INTEGER NOT NULL, path TEXT NOT NULL,
+                sha256 TEXT NOT NULL, page_hint TEXT NOT NULL);
         """)
+        columns = {row[1] for row in self.db.execute("PRAGMA table_info(frames)")}
         with self.db:
+            # Queues created before page hints and acknowledged-image release keep working.
+            if "page_hint" not in columns:
+                self.db.execute("ALTER TABLE frames ADD COLUMN page_hint TEXT NOT NULL DEFAULT 'unknown'")
+            if "released" not in columns:
+                self.db.execute("ALTER TABLE frames ADD COLUMN released INTEGER NOT NULL DEFAULT 0")
             if not self.db.execute("SELECT id FROM identity").fetchone():
                 self.db.execute("INSERT INTO identity VALUES (?)", (str(uuid4()),))
         self.collector_id = self.db.execute("SELECT id FROM identity").fetchone()[0]
@@ -115,10 +125,14 @@ class Store:
 
     def recover(self):
         """Call only after acquiring instance_lock; never manufacture completion."""
-        with self.lock, self.db:
-            self.db.execute("""UPDATE sessions SET state='interrupted', ended_at=COALESCE(
-                (SELECT MAX(captured_at) FROM frames WHERE session_id=sessions.id), started_at)
-                WHERE state='recording'""")
+        with self.lock:
+            # A provisional key frame left by a crash is real evidence: queue it first.
+            for row in self.db.execute("SELECT session_id FROM held").fetchall():
+                self._promote(row["session_id"])
+            with self.db:
+                self.db.execute("""UPDATE sessions SET state='interrupted', ended_at=COALESCE(
+                    (SELECT MAX(captured_at) FROM frames WHERE session_id=sessions.id), started_at)
+                    WHERE state='recording'""")
 
     def start_session(self, started_at: str) -> str:
         session_id = str(uuid4())
@@ -130,44 +144,117 @@ class Store:
         return session_id
 
     def end_session(self, session_id: str, ended_at: str, *, interrupted=False):
-        with self.lock, self.db:
-            session = self.db.execute("SELECT * FROM sessions WHERE id=?", (session_id,)).fetchone()
-            last = self.db.execute("SELECT MAX(captured_at) FROM frames WHERE session_id=?",
-                                   (session_id,)).fetchone()[0]
-            end = (last or session["started_at"]) if interrupted else max(
-                ended_at, last or session["started_at"], session["started_at"])
-            self.db.execute("UPDATE sessions SET ended_at=?,state=? WHERE id=? AND state='recording'",
-                            (end, "interrupted" if interrupted else "stopped", session_id))
-
-    def save_frame(self, session_id: str, raw: bytes, captured_at: str, elapsed_ms: int) -> dict:
-        frame_id, digest = str(uuid4()), hashlib.sha256(raw).hexdigest()
-        relative = Path("images") / session_id / f"{frame_id}.png"
         with self.lock:
-            session = self.db.execute("SELECT * FROM sessions WHERE id=?", (session_id,)).fetchone()
-            if session is None or session["state"] != "recording":
-                raise RuntimeError("会话已停止")
-            previous = self.db.execute("SELECT * FROM frames WHERE session_id=? ORDER BY sequence DESC LIMIT 1",
-                                       (session_id,)).fetchone()
-            sequence = previous["sequence"] + 1 if previous else 1
-            captured_at = max(captured_at, previous["captured_at"] if previous else session["started_at"])
-            elapsed_ms = max(elapsed_ms, previous["elapsed_ms"] if previous else 0)
-            path = self.directory / relative
-            path.parent.mkdir(exist_ok=True)
-            atomic_write(path, raw)
-            self.image_bytes += len(raw)
+            self._promote(session_id)
             with self.db:
-                self.db.execute("""INSERT INTO frames(frame_id,session_id,sequence,captured_at,
-                    elapsed_ms,path,sha256) VALUES (?,?,?,?,?,?,?)""",
-                    (frame_id, session_id, sequence, captured_at, elapsed_ms, relative.as_posix(), digest))
-            return self._metadata(self.db.execute("SELECT f.*,s.started_at FROM frames f JOIN sessions s "
-                                                 "ON s.id=f.session_id WHERE frame_id=?", (frame_id,)).fetchone())
+                session = self.db.execute("SELECT * FROM sessions WHERE id=?", (session_id,)).fetchone()
+                last = self.db.execute("SELECT MAX(captured_at) FROM frames WHERE session_id=?",
+                                       (session_id,)).fetchone()[0]
+                end = (last or session["started_at"]) if interrupted else max(
+                    ended_at, last or session["started_at"], session["started_at"])
+                self.db.execute("UPDATE sessions SET ended_at=?,state=? WHERE id=? AND state='recording'",
+                                (end, "interrupted" if interrupted else "stopped", session_id))
+
+    def _recording(self, session_id: str):
+        session = self.db.execute("SELECT * FROM sessions WHERE id=?", (session_id,)).fetchone()
+        if session is None or session["state"] != "recording":
+            raise RuntimeError("会话已停止")
+
+    def _write_image(self, session_id: str, raw: bytes) -> tuple[str, str]:
+        frame_id = str(uuid4())
+        relative = Path("images") / session_id / f"{frame_id}.png"
+        path = self.directory / relative
+        path.parent.mkdir(exist_ok=True)
+        atomic_write(path, raw)
+        self.image_bytes += len(raw)
+        return frame_id, relative.as_posix()
+
+    def _remove_image(self, relative: str) -> bool:
+        path = self.directory / relative
+        try:
+            size = path.stat().st_size
+            path.unlink()
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False  # For example open in a Windows export; it stays counted.
+        self.image_bytes -= size
+        return True
+
+    def _publish(self, session_id, frame_id, captured_at, elapsed_ms, relative, digest, page_hint) -> dict:
+        """Assign the next upload sequence. Caller holds the lock; the PNG is already durable."""
+        started_at = self.db.execute("SELECT started_at FROM sessions WHERE id=?", (session_id,)).fetchone()[0]
+        previous = self.db.execute("SELECT * FROM frames WHERE session_id=? ORDER BY sequence DESC LIMIT 1",
+                                   (session_id,)).fetchone()
+        sequence = previous["sequence"] + 1 if previous else 1
+        captured_at = max(captured_at, previous["captured_at"] if previous else started_at)
+        elapsed_ms = max(elapsed_ms, previous["elapsed_ms"] if previous else 0)
+        self.db.execute("""INSERT INTO frames(frame_id,session_id,sequence,captured_at,
+            elapsed_ms,path,sha256,page_hint) VALUES (?,?,?,?,?,?,?,?)""",
+            (frame_id, session_id, sequence, captured_at, elapsed_ms, relative, digest, page_hint))
+        return self._metadata(self.db.execute("SELECT f.*,s.started_at FROM frames f JOIN sessions s "
+                                             "ON s.id=f.session_id WHERE frame_id=?", (frame_id,)).fetchone())
+
+    def _promote(self, session_id: str) -> dict | None:
+        row = self.db.execute("SELECT * FROM held WHERE session_id=?", (session_id,)).fetchone()
+        if row is None:
+            return None
+        with self.db:
+            metadata = self._publish(session_id, row["frame_id"], row["captured_at"], row["elapsed_ms"],
+                                     row["path"], row["sha256"], row["page_hint"])
+            self.db.execute("DELETE FROM held WHERE session_id=?", (session_id,))
+        return metadata
+
+    def save_frame(self, session_id: str, raw: bytes, captured_at: str, elapsed_ms: int,
+                   page_hint: str = "unknown") -> dict:
+        digest = hashlib.sha256(raw).hexdigest()
+        with self.lock:
+            self._recording(session_id)
+            self._promote(session_id)  # A provisional frame is older; keep source order.
+            frame_id, relative = self._write_image(session_id, raw)
+            with self.db:
+                return self._publish(session_id, frame_id, captured_at, elapsed_ms, relative, digest, page_hint)
+
+    def hold_frame(self, session_id: str, raw: bytes, captured_at: str, elapsed_ms: int, page_hint: str):
+        """Keep one provisional key frame per session: durable on disk, not yet queued or
+        sequenced. A better candidate replaces it; promote_held or ending the session queues it."""
+        digest = hashlib.sha256(raw).hexdigest()
+        with self.lock:
+            self._recording(session_id)
+            old = self.db.execute("SELECT path FROM held WHERE session_id=?", (session_id,)).fetchone()
+            frame_id, relative = self._write_image(session_id, raw)
+            with self.db:
+                self.db.execute("INSERT OR REPLACE INTO held VALUES (?,?,?,?,?,?,?)",
+                                (session_id, frame_id, captured_at, elapsed_ms, relative, digest, page_hint))
+            if old:
+                self._remove_image(old["path"])
+
+    def promote_held(self, session_id: str) -> dict | None:
+        with self.lock:
+            return self._promote(session_id)
+
+    def reclaim(self, needed: int) -> int:
+        """Free local PNGs the receiver durably acknowledged, oldest first. Never unconfirmed ones."""
+        freed = 0
+        with self.lock:
+            rows = self.db.execute("SELECT f.frame_id,f.path FROM frames f JOIN sessions s ON s.id=f.session_id "
+                                   "WHERE f.acked=1 AND f.released=0 ORDER BY s.rowid,f.sequence").fetchall()
+            for row in rows:
+                if freed >= needed:
+                    break
+                before = self.image_bytes
+                if self._remove_image(row["path"]):
+                    with self.db:
+                        self.db.execute("UPDATE frames SET released=1 WHERE frame_id=?", (row["frame_id"],))
+                    freed += before - self.image_bytes
+        return freed
 
     def _metadata(self, row) -> dict:
         return {"kind": "wangchuan-capture-frame", "schema_version": 1,
                 "collector_id": self.collector_id, "session_id": row["session_id"],
                 "frame_id": row["frame_id"], "sequence": row["sequence"],
                 "session_started_at": row["started_at"], "captured_at": row["captured_at"],
-                "elapsed_ms": row["elapsed_ms"], "image_sha256": row["sha256"], "page_hint": "unknown"}
+                "elapsed_ms": row["elapsed_ms"], "image_sha256": row["sha256"], "page_hint": row["page_hint"]}
 
     def pending_frame(self):
         with self.lock:
@@ -207,7 +294,8 @@ class Store:
     def sessions(self) -> list[dict]:
         with self.lock:
             return [dict(row) for row in self.db.execute("SELECT s.*, (SELECT COUNT(*) FROM frames "
-                    "WHERE session_id=s.id) AS frames FROM sessions s ORDER BY s.rowid DESC")]
+                    "WHERE session_id=s.id) AS frames, (SELECT COUNT(*) FROM frames WHERE session_id=s.id "
+                    "AND released=1) AS released FROM sessions s ORDER BY s.rowid DESC")]
 
     def export(self, session_id: str, output: Path):
         output = Path(output).resolve()
@@ -219,6 +307,8 @@ class Store:
                 raise ValueError("只能导出已停止或中断的会话")
             rows = self.db.execute("SELECT f.*,s.started_at FROM frames f JOIN sessions s ON s.id=f.session_id "
                                    "WHERE session_id=? ORDER BY sequence", (session_id,)).fetchall()
+            if any(row["released"] for row in rows):
+                raise ValueError("部分截图已由 Mac 确认并清理，本机无法再导出完整离线包")
             manifest = {"kind": "wangchuan-capture-bundle", "schema_version": 1,
                         "collector_id": self.collector_id, "session_id": session_id,
                         "session_started_at": session["started_at"], "session_ended_at": session["ended_at"],

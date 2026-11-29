@@ -22,7 +22,9 @@ python3 start.py --no-install --no-build --receiver-host 你的Mac局域网IP
 
 启动 MuMu 和游戏、开启 ADB。在 Mac 网页“Windows 接入”生成一次性配对码（10分钟有效）。Windows 采集器填写 Mac 接收地址与配对码，配对后发现／选择模拟器并开始采集。Mac 离线不影响本地取图；恢复连接后自动重试。配对凭据只在 Windows 用户数据目录保存，可在 Mac 撤销。不要把凭据发到 GitHub。
 
-默认每2秒观察、变化画面至少间隔6秒保存、静止30秒保底；最长4小时，本地 PNG 累计预算4 GiB，包含以前保留的图片。达到上限停止，不自动清理尚未回传的数据。采集器默认数据目录为 %LOCALAPPDATA%\WangchuanCollector。首次先验证5—10分钟截图和传输，再做2—3小时实机长跑。短暂页面可能漏采，尚未承诺自动完整。
+默认每2秒观察、变化画面至少间隔6秒保存、静止30秒保底；最长4小时，本地 PNG 累计预算4 GiB，包含以前保留的图片。预算不足时先清理 Mac 已确认截图的本机副本，仍不足才停止；尚未回传的数据不会自动清理，已清理过截图的会话不能再导出 ZIP。采集器默认数据目录为 %LOCALAPPDATA%\WangchuanCollector。首次先验证5—10分钟截图和传输，再做2—3小时实机长跑。短暂页面可能漏采，尚未承诺自动完整。
+
+战斗动画占保存量的大头。在采集器“页面模板”一行分别校准战斗页和对决页后，战斗页降到约每分钟一张，对决页每段保留与模板最接近的一张并帮助 Mac 分局。战斗页请在底部行动条可见、没有技能特写时点“用当前画面校准”；来不及在对决页点按钮时，可事后用“用 PNG 文件校准…”从数据目录 images/ 里选一张对决页截图。模板只保存在本机，更换模拟器分辨率后建议重新校准；校准错了点“清除”即可恢复为变化帧策略。每次观察另存一张低清图到数据目录 timeline/，仅供本机核对，不上传。
 
 停止会话后可导出离线 ZIP，在 Mac 网页“Windows 接入”选择“校验并导入采集包”。包只含版本化清单和 PNG，不含密钥或数据库；重复回传／导入复用相同观察，文件哈希去重不合并不同对局。导入中途失败保留已接收部分，可重试；中断采集会话导出的包仅表示现存素材，不证明对局完整。采集器关闭前等待取图与传输线程退出。
 
@@ -32,6 +34,7 @@ python3 start.py --no-install --no-build --receiver-host 你的Mac局域网IP
 python start_collector.py --discover
 python start_collector.py --sync-once
 python start_collector.py --export 会话UUID 输出.zip
+python start_collector.py --calibrate battle 截图.png
 ```
 
 ## GitHub 发布与后续更新

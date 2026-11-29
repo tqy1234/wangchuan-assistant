@@ -1,4 +1,4 @@
-"""Ten isolated collector checks: temp directories, fake ADB/HTTP, no live services."""
+"""Isolated collector checks: temp directories, fake ADB/HTTP, no live services."""
 from __future__ import annotations
 
 import contextlib
@@ -19,11 +19,12 @@ from uuid import UUID
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend" / "src"))
 
-from PIL import Image
+from PIL import Image, ImageDraw
 from wangchuan.capture_adb import AdbProblem
 from wangchuan_collector import store as store_module
 from wangchuan_collector.__main__ import main
 from wangchuan_collector.capture import LimitReached, Policy, Recorder
+from wangchuan_collector.pages import PageProblem, Pages, decode
 from wangchuan_collector.store import Store, instance_lock
 from wangchuan_collector.transport import HttpTransport, NoRedirect, SyncWorker, TransferError
 
@@ -34,6 +35,25 @@ LATER = "2026-11-28T10:01:00+00:00"
 def png(gray=0):
     output = io.BytesIO()
     Image.new("RGB", (128, 72), (gray, gray, gray)).save(output, "PNG")
+    return output.getvalue()
+
+
+def scene(kind, block=0, mark=False):
+    """Synthetic page: stripes fill the template regions; the block changes only the centre."""
+    image = Image.new("RGB", (128, 72), (40, 40, 40))
+    draw = ImageDraw.Draw(image)
+    if kind == "battle":
+        for x in range(0, 128, 8):
+            draw.rectangle((x, 0, x + 3, 71), fill=(220, 60, 60))
+    elif kind == "versus":
+        for y in range(0, 72, 6):
+            draw.rectangle((0, y, 127, y + 2), fill=(60, 60, 220))
+    if block:
+        draw.rectangle((30, 24, 53, 47), fill=(block, block, block))
+    if mark:
+        draw.rectangle((0, 0, 5, 3), fill=(255, 255, 255))
+    output = io.BytesIO()
+    image.save(output, "PNG")
     return output.getvalue()
 
 
@@ -336,6 +356,169 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(self.store.sessions()[0]["state"], "interrupted")
         self.assertIsNone(self.store.pending_finish())  # First session still has unacked frame.
         self.assertIn("中断", failure.status)
+
+    def calibrated(self, **policy):
+        pages = Pages(self.store.directory)
+        pages.calibrate(scene("battle"), "battle")
+        pages.calibrate(scene("versus"), "versus")
+        recorder = Recorder(self.store, None, pages=pages, policy=Policy(**policy))
+        recorder.session_id = self.session()
+        return recorder
+
+    def hints(self, session):
+        return [(r["sequence"], r["page_hint"], r["elapsed_ms"]) for r in self.store.db.execute(
+            "SELECT * FROM frames WHERE session_id=? ORDER BY sequence", (session,))]
+
+    def test_11_only_recognised_battle_frames_are_thinned(self):
+        recorder = self.calibrated()
+        steps = [("plain", 0, True),
+                 ("battle", 2000, False), ("battle", 4000, True),  # Second hit confirms; one opening frame.
+                 ("battle", 10000, False), ("battle", 40000, False), ("battle", 63999, False),
+                 ("battle", 64000, True),  # One frame per minute while the battle lasts.
+                 ("plain", 66000, False), ("battle", 68000, False),  # One unsure frame does not end the run.
+                 ("plain", 70000, True),  # Unrecognised frames always keep the ordinary change policy.
+                 ("battle", 72000, False), ("plain", 74000, False), ("plain", 76000, True),
+                 ("battle", 78000, False), ("battle", 80000, True)]  # A new run keeps its opening frame again.
+        for index, (kind, elapsed, saved) in enumerate(steps):
+            self.assertEqual(recorder.observe(scene(kind, block=1 + 254 * (index % 2)), elapsed, START), saved, elapsed)
+        self.assertEqual(self.hints(recorder.session_id), [
+            (1, "unknown", 0), (2, "battle", 4000), (3, "battle", 64000), (4, "unknown", 70000),
+            (5, "unknown", 76000), (6, "battle", 80000)])
+        # Without templates the same battle frames follow the unchanged change policy.
+        plain = Recorder(self.store, None, pages=Pages(self.root / "none"))
+        self.store.end_session(recorder.session_id, LATER)
+        plain.session_id = self.session()
+        self.assertEqual([plain.observe(scene("battle", block=1 + 254 * (i % 2)), i * 6000, START) for i in range(4)],
+                         [True] * 4)
+        self.assertEqual({hint for _, hint, _ in self.hints(plain.session_id)}, {"unknown"})
+
+    def test_12_key_page_slot_best_frame_order_stop_and_crash(self):
+        recorder = self.calibrated()
+        session = recorder.session_id
+        best, weak = scene("versus"), scene("versus", mark=True)
+        page, score = recorder.pages.classify(decode(weak))
+        self.assertEqual(page, "versus")
+        self.assertLess(score, 1)
+        self.assertTrue(recorder.observe(scene("plain", block=1), 0, START))
+        self.assertFalse(recorder.observe(weak, 2000, START))  # Durable on disk, not queued or sequenced.
+        self.assertEqual(self.store.pending_count(), 1)
+        held = self.store.db.execute("SELECT * FROM held").fetchall()
+        self.assertEqual([(self.store.directory / r["path"]).read_bytes() for r in held], [weak])
+        self.assertFalse(recorder.observe(best, 3000, START))
+        self.assertFalse(recorder.observe(weak, 4000, START))  # A worse later frame does not replace the best.
+        held = self.store.db.execute("SELECT * FROM held").fetchall()
+        self.assertEqual([(r["elapsed_ms"], (self.store.directory / r["path"]).read_bytes()) for r in held],
+                         [(3000, best)])
+        images = [p for p in (self.store.directory / "images").rglob("*") if p.is_file()]
+        self.assertEqual(len(images), 2)
+        self.assertEqual(self.store.image_bytes, sum(p.stat().st_size for p in images))
+        self.assertFalse(recorder.observe(scene("plain", block=255), 5000, START))  # Page ended: promote first.
+        self.assertTrue(recorder.observe(scene("plain", block=1), 9000, START))
+        self.assertEqual(self.hints(session), [(1, "unknown", 0), (2, "versus", 3000), (3, "unknown", 9000)])
+        row = self.store.db.execute("SELECT * FROM frames WHERE sequence=2").fetchone()
+        self.assertEqual((self.store.directory / row["path"]).read_bytes(), best)
+        self.assertEqual(self.store.pending_frame()[0]["page_hint"], "unknown")
+        self.assertFalse(recorder.observe(best, 20000, START))
+        self.store.end_session(session, LATER)  # Stopping queues the provisional frame.
+        self.assertEqual(self.hints(session)[-1], (4, "versus", 20000))
+        self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM held").fetchone()[0], 0)
+        ordered = self.session()
+        self.store.hold_frame(ordered, best, START, 500, "versus")
+        self.store.save_frame(ordered, png(), START, 900)  # The store itself keeps source order.
+        self.assertEqual(self.hints(ordered), [(1, "versus", 500), (2, "unknown", 900)])
+        self.store.hold_frame(ordered, weak, LATER, 1500, "versus")
+        self.store.close()
+        self.store = Store(self.root / "data")  # Crash: the provisional frame is recovered, not lost.
+        self.store.recover()
+        self.assertEqual(self.hints(ordered)[-1], (3, "versus", 1500))
+        crashed = self.store.sessions()[0]
+        self.assertEqual((crashed["state"], crashed["ended_at"], crashed["frames"]), ("interrupted", LATER, 3))
+        with self.assertRaises(RuntimeError):
+            self.store.hold_frame(ordered, best, LATER, 2000, "versus")
+
+    def test_13_budget_releases_only_acknowledged_images(self):
+        session = self.session()
+        first, second, third = (self.save(session, png(gray), gray) for gray in (1, 2, 3))
+        for item in (first, second):
+            self.store.ack_frame(item, {"stored": True, "frame_id": item["frame_id"],
+                                        "image_sha256": item["image_sha256"]})
+        paths = {r["sequence"]: self.store.directory / r["path"] for r in self.store.db.execute("SELECT * FROM frames")}
+        recorder = Recorder(self.store, None, policy=Policy(budget_bytes=self.store.image_bytes))
+        recorder.session_id = session
+        self.assertTrue(recorder.observe(png(4), 10, START))  # Oldest confirmed image makes room.
+        self.assertFalse(paths[1].exists())
+        self.assertTrue(paths[3].exists())
+        self.assertLessEqual(self.store.image_bytes, recorder.policy.budget_bytes)
+        remaining = paths[2].stat().st_size if paths[2].exists() else 0
+        self.assertEqual(self.store.reclaim(10**9), remaining)
+        self.assertEqual([r["released"] for r in self.store.db.execute("SELECT * FROM frames ORDER BY sequence")],
+                         [1, 1, 0, 0])
+        self.assertEqual(self.store.reclaim(10**9), 0)
+        full = Recorder(self.store, None, policy=Policy(budget_bytes=self.store.image_bytes))
+        full.session_id = session
+        with self.assertRaises(LimitReached):
+            full.observe(png(5), 20, START)  # Unconfirmed images are never deleted to continue.
+        self.assertTrue(paths[3].exists())
+        self.assertEqual(self.store.pending_count(), 2)
+        metadata, path = self.store.pending_frame()
+        self.assertEqual((metadata["sequence"], path.read_bytes()), (3, png(3)))
+        self.store.end_session(session, LATER)
+        self.assertEqual(self.store.sessions()[0]["released"], 2)
+        with self.assertRaises(ValueError):
+            self.store.export(session, self.root / "released.zip")
+        self.assertFalse((self.root / "released.zip").exists())
+        self.store.close()
+        self.store = Store(self.root / "data")
+        self.assertEqual(self.store.image_bytes, len(png(3)) + len(png(4)))
+
+    def test_14_timeline_templates_and_calibrate_cli(self):
+        old = self.store.directory / "timeline" / "old-session"
+        old.mkdir(parents=True)
+        (old / "000000000.jpg").write_bytes(b"x" * 4000)
+        recorder = Recorder(self.store, None, policy=Policy(timeline_bytes=4500))
+        recorder.session_id = session = self.session()
+        self.assertTrue(recorder.observe(scene("plain", block=200), 0, START))
+        self.assertFalse(recorder.observe(scene("plain", block=200), 2000, START))
+        folder = self.store.directory / "timeline" / session
+        self.assertFalse(old.exists())  # Oldest other session made room; nothing else is touched.
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["000000000.jpg", "000002000.jpg", "index.jsonl"])
+        with Image.open(folder / "000000000.jpg") as small:
+            self.assertEqual((small.format, small.size), ("JPEG", (128, 72)))
+        lines = [json.loads(line) for line in (folder / "index.jsonl").read_text("utf-8").splitlines()]
+        self.assertEqual([(line["elapsed_ms"], line["page"], line["action"]) for line in lines],
+                         [(0, "unknown", "saved"), (2000, "unknown", "skipped")])
+        tiny = Recorder(self.store, None, policy=Policy(timeline_bytes=10))
+        tiny.session_id = session
+        self.assertTrue(tiny.observe(scene("plain", block=1), 9000, START))  # Diagnostics never stop capture.
+        self.assertFalse(tiny.timeline.enabled)
+        self.assertEqual(len(list(folder.glob("*.jpg"))), 2)
+        self.store.end_session(session, LATER)
+        self.store.export(session, self.root / "plain.zip")
+        with zipfile.ZipFile(self.root / "plain.zip") as archive:
+            self.assertTrue(all(name == "manifest.json" or name.startswith("images/") for name in archive.namelist()))
+        directory = self.root / "cli"
+        source = self.root / "battle.png"
+        source.write_bytes(scene("battle"))
+        flat = self.root / "flat.png"
+        flat.write_bytes(png())
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(main(["--data-dir", str(directory), "--calibrate", "battle", str(source)]), 0)
+            self.assertEqual(main(["--data-dir", str(directory), "--calibrate", "versus", str(flat)]), 1)
+            self.assertEqual(main(["--data-dir", str(directory), "--calibrate", "bp", str(source)]), 1)
+        self.assertIn("纹理太少", output.getvalue())
+        pages = Pages(directory)
+        self.assertEqual(pages.ready(), {"battle"})
+        self.assertEqual(pages.classify(decode(scene("battle", block=9)))[0], "battle")
+        self.assertEqual(pages.classify(decode(scene("versus")))[0], "unknown")
+        self.assertEqual(pages.classify(decode(scene("plain", block=9)))[0], "unknown")
+        with self.assertRaises(PageProblem):
+            pages.calibrate(b"not a PNG", "battle")
+        pages.clear("battle")
+        self.assertEqual(Pages(directory).ready(), set())
+        (directory / "page-profiles.json").write_text('{"version":"collector_pages_v1","profiles":[{}]}', "utf-8")
+        broken = Pages(directory)
+        self.assertEqual((broken.ready(), broken.classify(decode(scene("battle")))), (set(), ("unknown", 0.)))
+        self.assertIn("无效", broken.message)
 
 
 if __name__ == "__main__":

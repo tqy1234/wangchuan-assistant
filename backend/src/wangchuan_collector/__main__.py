@@ -7,6 +7,7 @@ from pathlib import Path
 from wangchuan.capture_adb import MuMuAdb
 
 from .capture import Recorder
+from .pages import LABELS, PageProblem, Pages
 from .store import Store, default_data_dir, instance_lock
 from .transport import HttpTransport, SyncWorker
 
@@ -19,6 +20,8 @@ def main(argv=None) -> int:
     modes.add_argument("--discover", action="store_true", help="仅发现本机 MuMu")
     modes.add_argument("--sync-once", action="store_true", help="使用已配对配置同步本地队列，失败留待重试")
     modes.add_argument("--export", nargs=2, metavar=("SESSIONID", "OUTPUT"), help="导出已停止或中断会话")
+    modes.add_argument("--calibrate", nargs=2, metavar=("PAGE", "PNG"),
+                       help="用一张本机截图保存页面模板；PAGE 为 battle 或 versus")
     args = parser.parse_args(argv)
     store = None
     try:
@@ -38,6 +41,17 @@ def main(argv=None) -> int:
                     store.export(session_id, Path(output))
                     print("离线 ZIP 已导出；此会话为中断素材，结束时间为最后已保存观察。"
                           if session and session["state"] == "interrupted" else "离线 ZIP 已导出。")
+                    return 0
+                if args.calibrate:
+                    page, source = args.calibrate
+                    with Path(source).open("rb") as stream:
+                        raw = stream.read(20 * 1024 * 1024 + 1)
+                    try:
+                        Pages(directory).calibrate(raw, page)
+                    except PageProblem as exc:
+                        print(f"页面模板未保存：{exc}")
+                        return 1
+                    print(f"{LABELS[page]}模板已保存，下次采集起生效。")
                     return 0
                 config = store.config()
                 transport = HttpTransport(config["server"], config["token"]) if config else None

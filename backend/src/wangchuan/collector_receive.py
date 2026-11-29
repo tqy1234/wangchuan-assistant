@@ -302,24 +302,34 @@ class CollectorReceiver:
 
     @staticmethod
     def _group_plan(frames):
-        """Same conservative two-opening rule as local capture, in source sequence order."""
-        groups = []
+        """Candidate groups in source sequence order.
+
+        Dense pages keep the local two-BP opening rule. A collector that keeps one key frame
+        per phase cannot repeat a page, so a single versus page after a later phase also opens
+        a group. Unrecognised frames between that phase and the versus page (result, lobby,
+        next BP) go to whichever of the two is nearer in source time. Where the server has no
+        page candidate, the collector's page_hint stands in; both remain unconfirmed.
+        """
+        later = {'battle', 'result', 'history'}
+        groups = []  # Each group is a list of (frame, page).
         candidate, count = None, 0
         for frame in frames:
-            page = frame['page_type']
+            page = frame['page_type'] if frame['page_type'] != 'unknown' else frame.get('page_hint', 'unknown')
             count = count + 1 if candidate == page else 1
             candidate = page
-            pages = groups[-1]['pages'] if groups else []
-            boundary = (count >= 2 and
-                        ((page == 'bp' and any(p in pages for p in ('versus', 'battle', 'result', 'history')))
-                         or (page == 'versus' and any(p in pages for p in ('result', 'history')))))
-            if not groups or boundary:
-                groups.append({'frames': [], 'pages': []})
-                pages = groups[-1]['pages']
-            groups[-1]['frames'].append(frame)
-            if page not in pages:
-                pages.append(page)
-        return groups
+            pages = {p for _, p in groups[-1]} if groups else set()
+            if page == 'versus' and pages & later:
+                previous = next(f for f, p in reversed(groups[-1]) if p in later)
+                middle = previous.get('elapsed_ms', 0) + frame.get('elapsed_ms', 0)
+                lead = []
+                while groups[-1][-1][1] not in later and 2 * groups[-1][-1][0].get('elapsed_ms', 0) > middle:
+                    lead.insert(0, groups[-1].pop())
+                groups.append(lead)
+            elif not groups or (count >= 2 and page == 'bp' and pages & (later | {'versus'})):
+                groups.append([])
+            groups[-1].append((frame, page))
+        return [{'frames': [f for f, _ in group], 'pages': list(dict.fromkeys(p for _, p in group))}
+                for group in groups]
 
     def _finish(self, body, *, token=None, started_at=None):
         sid = _local_id('session', body.collector_id, body.session_id)
@@ -339,7 +349,7 @@ class CollectorReceiver:
                 'started_at': members[0]['captured_at'], 'ended_at': members[-1]['captured_at'],
                 'pages': pages, 'frame_count': len(members),
                 'coverage': 'candidate_set' if all(p in pages for p in ('bp', 'versus', 'result')) else 'partial',
-                'reason': '按来源 sequence 与服务器页面候选建议归组；可能拆局或合局，人物与胜负均待核对。'})))
+                'reason': '按来源 sequence、服务器页面候选与采集器页面提示建议归组；可能拆局或合局，人物与胜负均待核对。'})))
             for frame_data in members:
                 if frame_data['group_id'] != gid:
                     frame_data['group_id'] = gid
