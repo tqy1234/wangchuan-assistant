@@ -20,9 +20,9 @@
 
 - [x] T9 回放 4 个会话，记录保存帧数与关键页覆盖；更新 `docs/architecture.md`、`docs/data-contracts.md`、README 相关段落。
 - [x] T10a 全量测试 + 发布审计。
-- [ ] T10b 推送并提交 PR（Refs #2 #6）。本机 GitHub 账号有仓库写权限，但 PR 工具推送失败，直接 Git 查询也出现 RPC 连接超时；尚未创建 PR，需连接恢复后继续。
+- [x] T10b 推送并提交 PR（Refs #2 #6）：[PR #7](https://github.com/tqy1234/wangchuan-assistant/pull/7)。
 
-T1–T9 和 T10a 已完成；实现提交为 `124407d`，评审分支为 `feat/anchor-page-hints-pr`。T10b 等待 GitHub Git 传输连接恢复。原主仓库的未提交修改保持原样，原图和本地标签不加入源码提交。
+T1–T10 已完成；实现提交为 `124407d`，评审分支为 `feat/anchor-page-hints-pr`，PR #7 等待审查及 CI，尚未合并。原主仓库的未提交修改保持原样，原图和本地标签不加入源码提交。
 
 ## 待补数据（不阻塞本分支）
 
