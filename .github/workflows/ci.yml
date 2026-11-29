@@ -17,6 +17,7 @@ jobs:
       - run: python -m pytest backend/tests -q
       - run: python -I tools/test_base_database.py
       - run: python -I tools/test_collector.py
+      - run: python -I tools/test_page_anchors.py
       - run: python -I tools/test_project_environment.py
       - run: python -I tools/audit_publication.py
       - uses: actions/setup-node@v4
@@ -39,5 +40,6 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install --break-system-packages --require-hashes -r collector/requirements.lock
       - run: python -I tools/test_collector.py
+      - run: python -I tools/test_page_anchors.py
       - run: python -I tools/test_windows_launchers.py
       - run: python -I tools/test_project_environment.py
