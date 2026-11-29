@@ -62,7 +62,7 @@ stored_bytes 是保守的截图预算用量，按保存记录累计原图字节�
 
 Windows采集器使用独立 queue.sqlite3 和 images/，不是Mac业务库副本。collector_id 首次创建后持久化；每个会话、保存观察使用独立UUID和递增sequence。原始PNG先落盘，再以SQLite事务加入待传队列；接收确认前不自动删图。客户端配置文件含可撤销设备凭据，只在本机用户数据目录，不进入ZIP、日志或Git。
 
-采集器的页面提示来自本机校准模板 page-profiles.json（目前仅战斗页、对决页；算法与Mac页面模板相同，模板不跨设备共享）。只有被识别为战斗页的观察才降频（确认后留一张，之后约每分钟一张）；识别不出的画面一律沿用变化帧策略。对决页每段只保留相似度最高的一张：先写入暂存位 held（已落盘、未入队、未分配sequence），页面结束、会话停止或崩溃恢复时转正并取得下一个sequence，因此sequence仍连续且与拍摄顺序一致。本地PNG预算不足时，按从旧到新释放Mac已确认帧的本机副本（frames.released=1），未确认帧不删；含已释放帧的会话不能再导出ZIP。timeline/<会话>/ 保存每次观察的320×180 JPEG与index.jsonl（页面提示、分数、变化量、处理结果），独立预算默认512MiB，超出时删除最旧的其他会话；它只供本机核对与调参，不入队、不上传、不进入ZIP。
+采集器的页面提示来自本机校准模板 page-profiles.json（目前仅战斗页、对决页；算法与Mac页面模板相同，模板不跨设备共享）。只有被识别为战斗页的观察才降频（确认后留一张，之后约每分钟一张）；识别不出的画面一律沿用变化帧策略。对决页每段只保留相似度最高的一张：先写入暂存位 held（已落盘、未入队、未分配sequence），页面结束、会话停止或崩溃恢复时转正并取得下一个sequence，因此sequence仍连续且与拍摄顺序一致。本地PNG预算不足时，按从旧到新释放Mac已确认帧的本机副本（frames.released=1），未确认帧不删；含已释放帧的会话不能再导出ZIP。正在导出ZIP的会话在导出结束前不参与释放，此时若无其他可释放的帧则停止采集而不破坏导出。释放先提交released=1再删除文件；启动恢复时对已确认帧对账：标记已释放而文件仍在的补删，文件已不在而未标记的补记released=1，未确认帧即使缺图也保持待传、不记为已释放。timeline/<会话>/ 保存每次观察的320×180 JPEG与index.jsonl（页面提示、分数、变化量、处理结果），独立预算默认512MiB，超出时删除最旧的其他会话；它只供本机核对与调参，不入队、不上传、不进入ZIP。
 
 Mac新增 collector_devices、collector_pairings、collector_sessions、collector_frames，复用 evidence、capture_sessions／groups／frames。配对码10分钟有效且仅用一次；长期凭据只存哈希。网络接收app与本机网页分开，POST /v1/pair 使用一次性code，POST /v1/frames和/v1/sessions/finish 使用设备Bearer凭据。本机/api/collectors管理配对、撤销、接收状态和离线导入，写操作沿用本地会话保护。
 

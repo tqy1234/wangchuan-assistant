@@ -75,6 +75,7 @@ class Store:
         self.directory.mkdir(parents=True, exist_ok=True)
         (self.directory / "images").mkdir(exist_ok=True)
         self.lock = threading.RLock()
+        self.exporting: list[str] = []  # Sessions whose ZIP export is reading images outside the lock.
         self.db = sqlite3.connect(self.directory / "queue.sqlite3", check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.executescript("""
@@ -129,6 +130,15 @@ class Store:
             # A provisional key frame left by a crash is real evidence: queue it first.
             for row in self.db.execute("SELECT session_id FROM held").fetchall():
                 self._promote(row["session_id"])
+            # Reconcile confirmed frames with the disk. Unconfirmed frames are never touched:
+            # a missing one stays pending and is not reported as released.
+            for row in self.db.execute("SELECT frame_id,path,released FROM frames WHERE acked=1").fetchall():
+                present = (self.directory / row["path"]).exists()
+                if row["released"] and present:
+                    self._remove_image(row["path"])  # Finish a release cut short after its intent.
+                elif not row["released"] and not present:
+                    with self.db:  # Gone locally, held by the receiver: say so before any export.
+                        self.db.execute("UPDATE frames SET released=1 WHERE frame_id=?", (row["frame_id"],))
             with self.db:
                 self.db.execute("""UPDATE sessions SET state='interrupted', ended_at=COALESCE(
                     (SELECT MAX(captured_at) FROM frames WHERE session_id=sessions.id), started_at)
@@ -234,19 +244,28 @@ class Store:
             return self._promote(session_id)
 
     def reclaim(self, needed: int) -> int:
-        """Free local PNGs the receiver durably acknowledged, oldest first. Never unconfirmed ones."""
+        """Free local PNGs the receiver durably acknowledged, oldest first. Never unconfirmed
+        ones, and never a session whose ZIP export is still reading its images."""
         freed = 0
         with self.lock:
-            rows = self.db.execute("SELECT f.frame_id,f.path FROM frames f JOIN sessions s ON s.id=f.session_id "
-                                   "WHERE f.acked=1 AND f.released=0 ORDER BY s.rowid,f.sequence").fetchall()
+            rows = self.db.execute("SELECT f.frame_id,f.session_id,f.path FROM frames f JOIN sessions s "
+                                   "ON s.id=f.session_id WHERE f.acked=1 AND f.released=0 "
+                                   "ORDER BY s.rowid,f.sequence").fetchall()
             for row in rows:
                 if freed >= needed:
                     break
+                if row["session_id"] in self.exporting:
+                    continue
+                # Commit the intent first: after an abrupt exit recover() finishes the removal,
+                # so a frame is never left looking exportable without its file.
+                with self.db:
+                    self.db.execute("UPDATE frames SET released=1 WHERE frame_id=?", (row["frame_id"],))
                 before = self.image_bytes
                 if self._remove_image(row["path"]):
-                    with self.db:
-                        self.db.execute("UPDATE frames SET released=1 WHERE frame_id=?", (row["frame_id"],))
                     freed += before - self.image_bytes
+                else:
+                    with self.db:
+                        self.db.execute("UPDATE frames SET released=0 WHERE frame_id=?", (row["frame_id"],))
         return freed
 
     def _metadata(self, row) -> dict:
@@ -313,9 +332,13 @@ class Store:
                         "collector_id": self.collector_id, "session_id": session_id,
                         "session_started_at": session["started_at"], "session_ended_at": session["ended_at"],
                         "frames": [self._metadata(row) for row in rows], "expected_frames": len(rows)}
-        descriptor, name = tempfile.mkstemp(prefix=".export-", suffix=".zip", dir=output.parent)
-        os.close(descriptor)
+            # The PNGs are read after the lock is released, so capture is never blocked by a
+            # large ZIP; until then reclaim() must leave this session's images alone.
+            self.exporting.append(session_id)
+        name = None
         try:
+            descriptor, name = tempfile.mkstemp(prefix=".export-", suffix=".zip", dir=output.parent)
+            os.close(descriptor)
             with zipfile.ZipFile(name, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as archive:
                 archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False).encode("utf-8"))
                 seen = set()
@@ -325,4 +348,7 @@ class Store:
                         seen.add(row["sha256"])
             os.replace(name, output)
         finally:
-            Path(name).unlink(missing_ok=True)
+            if name:
+                Path(name).unlink(missing_ok=True)
+            with self.lock:
+                self.exporting.remove(session_id)

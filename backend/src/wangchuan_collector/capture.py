@@ -116,7 +116,8 @@ class Recorder:
     def _room(self, size: int):
         over = self.store.image_bytes + size - self.policy.budget_bytes
         if over > 0 and self.store.reclaim(over) < over:
-            raise LimitReached("达到本地 PNG 容量上限（默认 4 GiB），且没有可清理的已同步截图，已停止；请先同步或导出")
+            raise LimitReached("达到本地 PNG 容量上限（默认 4 GiB），且没有可清理的已同步截图"
+                               "（正在导出的会话不清理），已停止；请先同步或导出")
 
     def observe(self, raw: bytes, elapsed_ms: int, captured_at: str) -> bool:
         """Queue original PNG bytes when the policy wants them; True if this observation was queued."""

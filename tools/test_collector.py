@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import threading
@@ -519,6 +520,105 @@ class CollectorTests(unittest.TestCase):
         broken = Pages(directory)
         self.assertEqual((broken.ready(), broken.classify(decode(scene("battle")))), (set(), ("unknown", 0.)))
         self.assertIn("无效", broken.message)
+
+    def acked_session(self, count=1):
+        session = self.session()
+        for _ in range(count):
+            item = self.save(session)
+            self.store.ack_frame(item, {"stored": True, "frame_id": item["frame_id"],
+                                        "image_sha256": item["image_sha256"]})
+        self.store.end_session(session, LATER)
+        return session
+
+    def released(self, session):
+        return [r["released"] for r in self.store.db.execute(
+            "SELECT released FROM frames WHERE session_id=? ORDER BY sequence", (session,))]
+
+    def test_15_export_in_progress_is_not_reclaimed(self):
+        exporting, spare = self.acked_session(2), self.acked_session()
+        live = self.session()
+        size = len(png())
+        entered, release, outcome = threading.Event(), threading.Event(), []
+        original = zipfile.ZipFile.write
+        def paused(archive, *args, **kwargs):
+            entered.set()  # Preflight passed and the lock is released; no PNG has been opened yet.
+            if not release.wait(5):
+                raise TimeoutError
+            return original(archive, *args, **kwargs)
+        def export():
+            try:
+                self.store.export(exporting, self.root / "old.zip")
+                outcome.append("exported")
+            except Exception as exc:
+                outcome.append(type(exc).__name__)
+        thread = threading.Thread(target=export)
+        with patch.object(zipfile.ZipFile, "write", paused):
+            thread.start()
+            try:
+                self.assertTrue(entered.wait(3))
+                recorder = Recorder(self.store, None, policy=Policy(budget_bytes=self.store.image_bytes))
+                recorder.session_id = live
+                self.assertTrue(recorder.observe(png(), 0, START))  # Capture continues: another session gives room.
+                self.assertEqual((self.released(exporting), self.released(spare)), ([0, 0], [1]))
+                full = Recorder(self.store, None, policy=Policy(budget_bytes=self.store.image_bytes))
+                full.session_id = live
+                with self.assertRaises(LimitReached):
+                    full.observe(png(), 10, START)  # Only the exporting session is left: stop, do not break it.
+                self.assertEqual(self.released(exporting), [0, 0])
+            finally:
+                release.set()
+                thread.join(5)
+        self.assertEqual(outcome, ["exported"])
+        with zipfile.ZipFile(self.root / "old.zip") as archive:
+            self.assertEqual(len(json.loads(archive.read("manifest.json"))["frames"]), 2)
+            self.assertEqual(archive.read(f"images/{hashlib.sha256(png()).hexdigest()}.png"), png())
+        self.assertTrue(full.observe(png(), 20, START))  # Protection ends with the export.
+        self.assertEqual(self.released(exporting), [1, 0])
+        self.assertEqual(self.store.image_bytes, 3 * size)
+        self.store.end_session(live, LATER)
+        with patch.object(zipfile.ZipFile, "write", side_effect=OSError("fake full disk")):
+            with self.assertRaises(OSError):
+                self.store.export(live, self.root / "failed.zip")
+        self.assertFalse((self.root / "failed.zip").exists())
+        self.assertEqual(self.store.reclaim(1), size)  # A failed export leaves nothing protected.
+        self.assertEqual(self.released(exporting), [1, 1])
+
+    def test_16_abrupt_exit_during_release_is_reconciled(self):
+        session = self.session()
+        frames = [self.save(session, png(gray), gray) for gray in (1, 2, 3)]
+        for item in frames[:2]:
+            self.store.ack_frame(item, {"stored": True, "frame_id": item["frame_id"],
+                                        "image_sha256": item["image_sha256"]})
+        self.store.end_session(session, LATER)
+        paths = [self.store.directory / r["path"] for r in self.store.db.execute("SELECT * FROM frames ORDER BY sequence")]
+        self.store.close()
+        crash = ("import os, sys\nsys.path.insert(0, sys.argv[1])\n"
+                 "from wangchuan_collector.store import Store\n"
+                 "store = Store(sys.argv[2])\n"
+                 "store._remove_image = lambda relative: os._exit(73)\n"  # Dies before the file is removed.
+                 "store.reclaim(1)\n")
+        source = str(Path(__file__).resolve().parents[1] / "backend" / "src")
+        exited = subprocess.run([sys.executable, "-I", "-c", crash, source, str(self.root / "data")], timeout=60)
+        self.assertEqual(exited.returncode, 73)
+        paths[1].unlink()  # A confirmed image lost outside the collector, e.g. cleaned up by hand.
+        paths[2].unlink()  # An unconfirmed image lost: must never be reported as released.
+        self.store = Store(self.root / "data")
+        self.assertEqual(self.released(session), [1, 0, 0])  # The release intent survived the exit.
+        self.assertTrue(paths[0].exists())
+        self.store.recover()
+        self.assertFalse(paths[0].exists())
+        self.assertEqual(self.released(session), [1, 1, 0])
+        self.assertEqual(self.store.image_bytes, 0)
+        self.assertEqual(self.store.image_bytes, sum(
+            p.stat().st_size for p in (self.store.directory / "images").rglob("*") if p.is_file()))
+        row = self.store.sessions()[0]
+        self.assertEqual((row["state"], row["frames"], row["released"]), ("stopped", 3, 2))
+        with self.assertRaises(ValueError):  # Refused up front, not a missing-file error half way.
+            self.store.export(session, self.root / "partial.zip")
+        self.assertEqual(self.store.pending_count(), 1)
+        self.assertIsNone(self.store.pending_finish())
+        self.store.recover()  # Idempotent.
+        self.assertEqual(self.released(session), [1, 1, 0])
 
 
 if __name__ == "__main__":
