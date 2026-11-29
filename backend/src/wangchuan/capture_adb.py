@@ -187,9 +187,11 @@ def _mumu_candidates() -> list[Path]:
         "MuMu Player 12/shell/adb.exe",
         "Netease/MuMu/emulator/nemu/vmonitor/bin/adb.exe",
     )
-    candidates = [Path(root) / relative for root in roots if root for relative in relatives]
+    # Registry paths identify installed instances and must survive the candidate limit.
+    candidates = []
     for install_dir in _mumu_registry_dirs():
         candidates.extend((install_dir / "nx_main/adb.exe", install_dir / "shell/adb.exe"))
+    candidates.extend(Path(root) / relative for root in roots if root for relative in relatives)
     candidates.extend((
         Path(r"C:\MuMuPlayer\nx_main\adb.exe"),
         Path(r"D:\MuMuPlayer\nx_main\adb.exe"),

@@ -38,3 +38,4 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install --break-system-packages --require-hashes -r collector/requirements.lock
       - run: python -I tools/test_collector.py
+      - run: python -I tools/test_windows_launchers.py
