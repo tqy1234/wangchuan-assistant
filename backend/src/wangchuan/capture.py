@@ -105,8 +105,16 @@ class CaptureService:
 
     def _release_lease(self):
         if self._lease is not None:
-            self._lease.close()
-            self._lease = None
+            try:
+                if os.name == 'nt':
+                    import msvcrt
+                    self._lease.seek(0)
+                    msvcrt.locking(self._lease.fileno(), msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
+            finally:
+                self._lease.close()
+                self._lease = None
 
     def discover(self) -> dict:
         with self._lock:
@@ -239,7 +247,7 @@ class CaptureService:
                     runtime['candidate_count'] += 1
                 else:
                     runtime['candidate'], runtime['candidate_count'] = page, 1
-                elapsed = tick - runtime['last_save'] if runtime['last_save'] is not None else float('inf')
+                elapsed = round(tick - runtime['last_save'], 6) if runtime['last_save'] is not None else float('inf')
                 page_changed = page != runtime['last_page']
                 changed = runtime['signature'] is None or difference(visual, runtime['signature']) >= .018
                 reason = ('首次观察' if runtime['last_save'] is None else '页面候选变化' if page_changed

@@ -100,8 +100,9 @@ class CollectorReceiver:
         if target.exists():
             if target.stat().st_size != len(raw) or hashlib.sha256(target.read_bytes()).hexdigest() != digest:
                 raise WorkflowProblem('已有不可变证据文件损坏', 409)
-            with target.open('rb') as source:
-                os.fsync(source.fileno())
+            if os.name != 'nt':
+                with target.open('rb') as source:
+                    os.fsync(source.fileno())
             _fsync_directory(directory)
         else:
             temporary = None

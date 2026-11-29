@@ -42,14 +42,14 @@ def instance_lock(directory: Path):
     """One process owns this queue, including recovery and CLI sync/export."""
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / "collector.lock").open("a+b") as stream:
-        stream.seek(0)
         if os.name == "nt":
             import msvcrt
-            if not stream.read(1):
-                stream.write(b"0")
-                stream.flush()
-            stream.seek(0)
             try:
+                stream.seek(0, os.SEEK_END)
+                if stream.tell() == 0:
+                    stream.write(b"0")
+                    stream.flush()
+                stream.seek(0)
                 msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
             except OSError:
                 raise RuntimeError("此数据目录已有采集器运行") from None

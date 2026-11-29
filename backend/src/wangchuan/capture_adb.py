@@ -143,6 +143,33 @@ def _parse_devices(raw: bytes) -> list[dict[str, str]]:
     return [device for serial, device in devices.items() if serial not in conflicts]
 
 
+def _mumu_registry_dirs() -> list[Path]:
+    try:
+        import winreg
+    except ImportError:
+        return []
+    found: list[Path] = []
+    hives = (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER)
+    subkeys = (
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\MuMuPlayer",
+        r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\MuMuPlayer",
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\MuMuPlayer-12.0",
+        r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\MuMuPlayer-12.0",
+    )
+    for hive in hives:
+        for subkey in subkeys:
+            try:
+                with winreg.OpenKey(hive, subkey) as key:
+                    value, kind = winreg.QueryValueEx(key, "InstallLocation")
+            except OSError:
+                continue
+            if kind == winreg.REG_SZ and isinstance(value, str) and value.strip():
+                path = Path(value.strip().strip('"'))
+                if path.is_absolute():
+                    found.append(path)
+    return list(dict.fromkeys(found))[:2]
+
+
 def _mumu_candidates() -> list[Path]:
     if os.name != "nt":
         return []
@@ -154,12 +181,23 @@ def _mumu_candidates() -> list[Path]:
     relatives = (
         "Netease/MuMuPlayer-12.0/shell/adb.exe",
         "Netease/MuMuPlayer-12.0/adb.exe",
+        "Netease/MuMuPlayer/nx_main/adb.exe",
         "Netease/MuMuPlayer/shell/adb.exe",
         "MuMuPlayer-12.0/shell/adb.exe",
         "MuMu Player 12/shell/adb.exe",
         "Netease/MuMu/emulator/nemu/vmonitor/bin/adb.exe",
     )
-    return list(dict.fromkeys(Path(root) / relative for root in roots if root for relative in relatives))
+    # Registry paths identify installed instances and must survive the candidate limit.
+    candidates = []
+    for install_dir in _mumu_registry_dirs():
+        candidates.extend((install_dir / "nx_main/adb.exe", install_dir / "shell/adb.exe"))
+    candidates.extend(Path(root) / relative for root in roots if root for relative in relatives)
+    candidates.extend((
+        Path(r"C:\MuMuPlayer\nx_main\adb.exe"),
+        Path(r"D:\MuMuPlayer\nx_main\adb.exe"),
+        Path(r"E:\MuMuPlayer\nx_main\adb.exe"),
+    ))
+    return list(dict.fromkeys(candidates))[:42]
 
 
 class MuMuAdb:
