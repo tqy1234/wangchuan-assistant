@@ -259,6 +259,10 @@ class Store:
         ones, and never a session whose ZIP export is still reading its images."""
         freed = 0
         with self.lock:
+            # Serialize the persisted policy check with intent + unlink. A completed disable
+            # must prevent any later reclaim, including a caller that already read True.
+            if not self.release_acked():
+                return 0
             rows = self.db.execute("SELECT f.frame_id,f.session_id,f.path FROM frames f JOIN sessions s "
                                    "ON s.id=f.session_id WHERE f.acked=1 AND f.released=0 "
                                    "ORDER BY s.rowid,f.sequence").fetchall()
@@ -359,7 +363,10 @@ class Store:
                         seen.add(row["sha256"])
             os.replace(name, output)
         finally:
-            if name:
-                Path(name).unlink(missing_ok=True)
-            with self.lock:
-                self.exporting.remove(session_id)
+            try:
+                if name:
+                    Path(name).unlink(missing_ok=True)
+            finally:
+                # A filesystem error cleaning a failed ZIP must not keep this session pinned.
+                with self.lock:
+                    self.exporting.remove(session_id)

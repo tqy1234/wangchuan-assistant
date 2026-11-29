@@ -640,6 +640,66 @@ class CollectorTests(unittest.TestCase):
         self.assertTrue(recorder.observe(png(), 10, START))  # Takes effect without a restart.
         self.assertEqual(self.released(synced), [1])
 
+    def test_18_disable_returning_before_reclaim_prevents_deletion(self):
+        synced, live = self.acked_session(), self.session()
+        old_path = self.store.directory / self.store.db.execute(
+            "SELECT path FROM frames WHERE session_id=?", (synced,)).fetchone()["path"]
+        recorder = Recorder(self.store, None, policy=Policy(budget_bytes=self.store.image_bytes))
+        recorder.session_id = live
+        entered, proceed, outcomes = threading.Event(), threading.Event(), []
+        original = self.store.reclaim
+        def paused(needed):
+            entered.set()  # Recorder already read True, but Store has not acquired its release lock.
+            if not proceed.wait(5):
+                raise TimeoutError
+            return original(needed)
+        def capture():
+            try:
+                recorder.observe(png(), 0, START)
+                outcomes.append("saved")
+            except LimitReached:
+                outcomes.append("stopped")
+            except Exception as exc:
+                outcomes.append(type(exc).__name__)
+        worker = threading.Thread(target=capture)
+        with patch.object(self.store, "reclaim", paused):
+            worker.start()
+            try:
+                self.assertTrue(entered.wait(3))
+                self.store.set_release_acked(False)  # Must return successfully before release begins.
+                self.assertFalse(self.store.release_acked())
+                self.assertTrue(old_path.exists())
+            finally:
+                proceed.set()
+                worker.join(5)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(outcomes, ["stopped"])
+        self.assertTrue(old_path.exists())
+        self.assertEqual(self.released(synced), [0])
+        self.assertEqual(self.store.reclaim(1), 0)  # Direct callers obey the same policy.
+        self.store.set_release_acked(True)
+        self.assertEqual(self.store.reclaim(1), len(png()))
+        self.assertEqual(self.released(synced), [1])
+
+    def test_19_cleanup_failure_still_removes_export_protection(self):
+        session = self.acked_session()
+        original_unlink = Path.unlink
+        def cleanup_denied(path, *args, **kwargs):
+            if path.name.startswith(".export-"):
+                raise PermissionError("fake cleanup denied")
+            return original_unlink(path, *args, **kwargs)
+        try:
+            with patch.object(zipfile.ZipFile, "write", side_effect=OSError("fake write failure")):
+                with patch.object(Path, "unlink", cleanup_denied):
+                    with self.assertRaises(PermissionError):
+                        self.store.export(session, self.root / "failed-cleanup.zip")
+            self.assertNotIn(session, self.store.exporting)
+            self.assertEqual(self.store.reclaim(1), len(png()))
+            self.assertFalse((self.root / "failed-cleanup.zip").exists())
+        finally:
+            for temporary in self.root.glob(".export-*.zip"):
+                temporary.unlink(missing_ok=True)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
