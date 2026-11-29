@@ -59,6 +59,7 @@ def scene(kind, block=0, mark=False):
         draw.rectangle((30, 24, 53, 47), fill=(block, block, block))
     if mark:
         draw.rectangle((0, 0, 5, 3), fill=(255, 255, 255))
+        draw.rectangle((59, 29, 60, 31), fill=(255, 255, 255))
     output = io.BytesIO()
     image.save(output, "PNG")
     return output.getvalue()
@@ -745,7 +746,7 @@ class CollectorTests(unittest.TestCase):
         # Built-in 16:9 defaults are active out of the box and skip non-16:9 screens.
         default_pages = Pages(self.root / "fresh")
         self.assertEqual(default_pages.ready(), set())
-        self.assertEqual(default_pages.active(), {"battle", "versus", "lobby", "friends"})
+        self.assertEqual(default_pages.active(), {"bp", "battle", "versus", "lobby", "friends"})
         square = io.BytesIO()
         Image.new("RGB", (100, 100), (80, 90, 100)).save(square, "PNG")
         self.assertEqual(default_pages.classify(decode(square.getvalue())), ("unknown", 0.))

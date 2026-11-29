@@ -104,6 +104,9 @@ class Recorder:
         self.thin_family = None
         self.thin_hits = self.thin_misses = 0
         self.thin_marked = False
+        self.bp_active = False
+        self.bp_misses = 0
+        self.last_page = "unknown"
 
     def _promote_held(self):
         if self.held:
@@ -143,10 +146,25 @@ class Recorder:
             if image.format != "PNG" or image.width * image.height > 40_000_000:
                 raise ValueError("无效截图")
             rgb = image.convert("RGB")
+        try:
+            return self._observe_image(raw, rgb, elapsed_ms, captured_at)
+        finally:
+            rgb.close()
+
+    def _observe_image(self, raw: bytes, rgb: Image.Image, elapsed_ms: int, captured_at: str) -> bool:
         small = rgb.convert("L").resize((64, 36), Image.Resampling.BILINEAR)
-        page, score = self.pages.classify(rgb)
+        page, score, anchor_scores = self.pages.classify_details(rgb)
+        self.last_page = page
         wire_hint = page if page in WIRE_HINTS else "unknown"
         family = THIN_FAMILIES.get(page)
+        if page == "bp":
+            self.bp_active, self.bp_misses = True, 0
+        elif self.bp_active:
+            self.bp_misses = self.bp_misses + 1 if page == "unknown" else 2
+            if self.bp_misses >= 2:
+                if self.held and self.held[0] == "bp_tail":
+                    self._promote_held()
+                self.bp_active = False
 
         # Returning to battle proves a held unknown frame was a mid-battle cutscene or damage spike.
         if page == "battle" and self.held and self.held[0] == "exit":
@@ -173,7 +191,21 @@ class Recorder:
                 self.thin_family, self.thin_hits, self.thin_misses, self.thin_marked = None, 0, 0, False
 
         action = "skipped"
-        if page in KEY_PAGES:
+        if page == "bp":
+            if self.held and self.held[0] != "bp_tail":
+                self._promote_held()
+            elapsed = elapsed_ms - self.last_saved_ms
+            mae = (None if self.last_small is None else
+                   ImageStat.Stat(ImageChops.difference(small, self.last_small)).mean[0])
+            wanted = (mae is None or elapsed >= self.policy.fallback_seconds * 1000
+                      or (elapsed >= self.policy.changed_seconds * 1000 and mae >= self.policy.mae_threshold))
+            self._room(len(raw))
+            self.store.hold_frame(self.session_id, raw, captured_at, elapsed_ms, wire_hint)
+            self.held, action = ("bp_tail", small, elapsed_ms, score), "held"
+            if wanted:
+                self._promote_held()
+                action = "saved"
+        elif page in KEY_PAGES:
             if self.held and self.held[0] != "key":
                 self._promote_held()
             if self.held is None or score > self.held[3]:
@@ -207,6 +239,8 @@ class Recorder:
                 wanted = (mae is None or elapsed >= self.policy.fallback_seconds * 1000
                           or (elapsed >= self.policy.changed_seconds * 1000 and mae >= self.policy.mae_threshold))
             if wanted:
+                if self.held and self.held[0] == "bp_tail":
+                    self._promote_held()
                 self._room(len(raw))
                 self.store.save_frame(self.session_id, raw, captured_at, elapsed_ms, wire_hint)
                 self.last_small, self.last_saved_ms, action = small, elapsed_ms, "saved"
@@ -214,6 +248,7 @@ class Recorder:
                     self.thin_marked = True
         self.timeline.record(self.session_id, rgb, {
             "elapsed_ms": elapsed_ms, "captured_at": captured_at, "page": page, "score": score,
+            "anchor_scores": anchor_scores,
             "mae": None if mae is None else round(mae, 2), "action": action})
         return action == "saved"
 
@@ -249,7 +284,7 @@ class Recorder:
                     self.status = "截图暂时失败；正在重试本机 MuMu，已有截图保留"
                     rediscover = True
                 # Watch a key page closely so its best frame and its end are not missed.
-                interval = (self.policy.key_observe_seconds if self.held and self.held[0] == "key"
+                interval = (self.policy.key_observe_seconds if self.bp_active or (self.held and self.held[0] == "key")
                             else self.policy.observe_seconds)
                 self.stop_event.wait(max(0, interval - (self.clock() - observation_started)))
             self.status = "已明确停止采集；待传数据保留"
