@@ -6,9 +6,14 @@ echo Keep this window open during capture. Stop capture in the web page before c
 set "PYTHON_EXE="
 set "PYTHON_ARGS="
 where py >nul 2>nul && (
-  py -3.12 -V >nul 2>nul && set "PYTHON_EXE=py" && set "PYTHON_ARGS=-3.12"
-  if not defined PYTHON_EXE py -3.13 -V >nul 2>nul && set "PYTHON_EXE=py" && set "PYTHON_ARGS=-3.13"
-  if not defined PYTHON_EXE py -3.11 -V >nul 2>nul && set "PYTHON_EXE=py" && set "PYTHON_ARGS=-3.11"
+  for %%V in (3.12 3.13 3.11) do (
+    if not defined PYTHON_EXE (
+      py -%%V -V >nul 2>nul && (
+        set "PYTHON_EXE=py"
+        set "PYTHON_ARGS=-%%V"
+      )
+    )
+  )
 )
 if not defined PYTHON_EXE (
   for /f "delims=" %%I in ('where python 2^>nul') do (

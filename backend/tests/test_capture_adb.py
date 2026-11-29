@@ -3,7 +3,7 @@ import sys
 import threading
 import time
 from io import BytesIO
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 
 import pytest
@@ -261,6 +261,7 @@ def test_constructor_override_then_environment_then_mumu_then_path(monkeypatch, 
 
 def test_windows_known_mumu_path_is_checked_without_scanning(monkeypatch, tmp_path):
     monkeypatch.setattr(adb, "os", SimpleNamespace(name="nt", environ={"ProgramFiles": str(tmp_path)}))
+    monkeypatch.setattr(adb, "_mumu_registry_dirs", lambda: [])
     executable = tmp_path / "Netease/MuMuPlayer-12.0/shell/adb.exe"
     executable.parent.mkdir(parents=True)
     executable.touch()
@@ -281,6 +282,27 @@ def test_windows_mumu_nx_registry_path_is_checked(monkeypatch, tmp_path):
     monkeypatch.setattr(adb, "_mumu_registry_dirs", lambda: [install_dir])
     candidates = [path for path in adb._mumu_candidates() if path == executable]
     assert candidates == [executable]
+
+
+@pytest.mark.parametrize("environment", [
+    {},
+    {"ProgramW6432": r"C:\Program Files", "ProgramFiles": r"C:\Program Files",
+     "ProgramFiles(x86)": r"C:\Program Files (x86)"},
+    {"ProgramW6432": r"D:\Apps", "ProgramFiles": r"D:\Apps",
+     "ProgramFiles(x86)": r"D:\Apps (x86)"},
+])
+def test_registry_candidates_survive_limit_with_nondefault_roots(monkeypatch, environment):
+    installs = [PureWindowsPath(r"F:\Emulators\MuMuPlayer"), PureWindowsPath(r"G:\MuMu Nx")]
+    monkeypatch.setattr(adb, "os", SimpleNamespace(name="nt", environ=environment))
+    monkeypatch.setattr(adb, "Path", PureWindowsPath)
+    monkeypatch.setattr(adb, "_mumu_registry_dirs", lambda: installs)
+    candidates = adb._mumu_candidates()
+    expected = [directory / relative for directory in installs
+                for relative in ("nx_main/adb.exe", "shell/adb.exe")]
+    assert candidates[:4] == expected
+    assert all(candidates.count(candidate) == 1 for candidate in expected)
+    assert len(candidates) <= 42
+    assert PureWindowsPath(r"C:\Program Files\Netease\MuMuPlayer-12.0\shell\adb.exe") in candidates
 
 
 @pytest.mark.parametrize("pixel_limit", [2, 5])
