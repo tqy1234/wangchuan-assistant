@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+from contextlib import closing
 import io
 import json
 from pathlib import Path
@@ -230,7 +231,7 @@ class AnchorTests(unittest.TestCase):
         raw = png(10)
         image_path.write_bytes(raw)
         digest = hashlib.sha256(raw).hexdigest()
-        with sqlite3.connect(self.root / "assistant.db") as connection:
+        with closing(sqlite3.connect(self.root / "assistant.db")) as connection, connection:
             connection.execute("CREATE TABLE capture_frames (session_id TEXT,position INT,data_json TEXT)")
             connection.execute("INSERT INTO capture_frames VALUES (?,?,?)",
                                ("session", 1, json.dumps({"relative_path": "original.png", "sha256": digest})))

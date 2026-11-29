@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
@@ -29,7 +30,7 @@ def load_frames(directory: Path, labels: Path) -> list[dict]:
     if not annotated:
         raise ValueError("标签文件为空")
     database = (directory / "assistant.db").resolve()
-    with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as connection:
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as connection:
         rows = connection.execute("SELECT session_id,position,data_json FROM capture_frames "
                                   "ORDER BY session_id,position").fetchall()
     frames, found = [], set()
