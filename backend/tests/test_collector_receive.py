@@ -202,6 +202,34 @@ def test_finish_gaps_source_order_grouping_and_capture_shape(receiver, monkeypat
     problem(409, lambda: receiver.receive(token, metadata(cid, sid, 10), png()))
 
 
+def test_sparse_key_frames_group_on_one_hinted_versus_page(receiver, monkeypatch):
+    cid, token = paired(receiver)
+    sid = str(uuid4())
+    # One key frame per phase: lobby, versus, battle..., then unrecognised frames up to the next versus.
+    hints = ['unknown', 'unknown', 'versus', 'versus', 'battle', 'battle', 'unknown',
+             'unknown', 'unknown', 'unknown', 'versus', 'battle']
+    served = {7: 'history'}  # A server page candidate wins over the collector hint.
+    monkeypatch.setattr(receiver.profiles, 'classify', lambda image: {
+        'page_type': served.get(image.getpixel((0, 0))[0], 'unknown'), 'score': .5, 'version': 'fixture'})
+    metas = [metadata(cid, sid, i, png(i), page_hint=hint) for i, hint in enumerate(hints, 1)]
+    for i, meta in enumerate(metas, 1):
+        receiver.receive(token, meta, png(i))
+    assert receiver.finish(token, finish_body(metas[0], len(hints)))['stored']
+    groups = [json.loads(g.data_json) for g in sorted(rows(receiver, CaptureGroup), key=lambda row: row.position)]
+    # Frames 8-10 lie between history (7 s) and versus (11 s): 8 and the tie 9 stay, 10 leads the next group.
+    assert [(g['frame_count'], g['pages']) for g in groups] == [
+        (9, ['unknown', 'versus', 'battle', 'history']), (3, ['unknown', 'versus', 'battle'])]
+    frames = sorted(rows(receiver, CaptureFrame), key=lambda row: row.position)
+    assert [f.group_id for f in frames] == [groups[0]['id']] * 9 + [groups[1]['id']] * 3
+    stored = [json.loads(f.data_json) for f in frames]
+    assert [(f['page_type'], f['page_hint']) for f in stored[2:4]] == [('unknown', 'versus')] * 2
+    assert all(g['status'] == 'needs_review' and g['coverage'] == 'partial' for g in groups)
+    # Hints alone never split without a later phase in between, and unknown frames never split.
+    plan = CollectorReceiver._group_plan
+    assert len(plan([{'page_type': 'unknown', 'page_hint': h} for h in ('versus', 'unknown', 'versus', 'unknown')])) == 1
+    assert len(plan([{'page_type': 'unknown'} for _ in range(5)])) == 1
+
+
 def test_empty_session_and_finish_time_validation(receiver):
     cid, token = paired(receiver)
     meta = metadata(cid)
