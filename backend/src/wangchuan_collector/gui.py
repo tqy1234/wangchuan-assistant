@@ -77,7 +77,7 @@ def run_gui(store, adb, recorder, sync, config):
         row=3, column=0, columnspan=3, sticky="w", pady=(0, 8))
     limits = ttk.Frame(frame)
     limits.grid(row=4, column=0, columnspan=3, sticky="w", pady=(0, 8))
-    ttk.Label(limits, text="每 2 秒观察 · 变化帧至少间隔 6 秒 · 静止画面每 30 秒保留 · 已校准的战斗页约每分钟 1 张\n"
+    ttk.Label(limits, text="每 2 秒观察 · 变化帧至少间隔 6 秒 · 静止画面每 30 秒保留 · 战斗／大厅／好友页约每分钟 1 张\n"
                            "每次会话最多 4 小时；本地 PNG 总量上限 4 GiB。未确认的截图任何情况下都不会删除。",
               wraplength=680).pack(anchor="w")
 
@@ -135,7 +135,7 @@ def run_gui(store, adb, recorder, sync, config):
         page = pages[page_box.current()]
         def work():
             recorder.pages.clear(page)
-            messages.put(("notice", f"{LABELS[page]}模板已清除，该页面恢复按变化帧保存。"))
+            messages.put(("notice", f"{LABELS[page]}本机校准已清除，已恢复内置 16:9 默认模板。"))
         job("calibrate", work)
 
     ttk.Button(templates, text="用当前画面校准", command=calibrate_screen).pack(side="left")
@@ -248,9 +248,10 @@ def run_gui(store, adb, recorder, sync, config):
                         session_box.current(next((i for i, s in enumerate(sessions) if s["id"] == selected_id), 0))
         capture_status.set(recorder.status)
         ready = recorder.pages.ready()
+        active = recorder.pages.active()
         template_status.set(recorder.pages.message or "　".join(
-            f"{LABELS[p]}：{'已校准' if p in ready else '未校准'}" for p in pages)
-            + "　未校准的页面按变化帧保存。\n战斗页请在底部行动条可见、没有技能特写时校准；"
+            f"{LABELS[p]}：{'已校准' if p in ready else ('默认16:9' if p in active else '未启用')}" for p in pages)
+            + "\n非 16:9 分辨率请在对应画面重新校准；战斗页在底部行动条可见、无技能特写时校准。"
               "每次观察另存一张本机低清时间线图供核对。")
         start_button.configure(state="disabled" if recorder.active or closing.is_set() else "normal")
         if closing.is_set() and not recorder.active and not jobs and not monitor_thread.is_alive() and (

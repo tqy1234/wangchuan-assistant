@@ -254,6 +254,17 @@ class Store:
         with self.lock:
             return self._promote(session_id)
 
+    def drop_held(self, session_id: str) -> bool:
+        """Discard a provisional frame (such as a mid-battle skill cutscene once battle resumes)."""
+        with self.lock:
+            row = self.db.execute("SELECT path FROM held WHERE session_id=?", (session_id,)).fetchone()
+            if row is None:
+                return False
+            with self.db:
+                self.db.execute("DELETE FROM held WHERE session_id=?", (session_id,))
+            self._remove_image(row["path"])
+            return True
+
     def reclaim(self, needed: int) -> int:
         """Free local PNGs the receiver durably acknowledged, oldest first. Never unconfirmed
         ones, and never a session whose ZIP export is still reading its images."""

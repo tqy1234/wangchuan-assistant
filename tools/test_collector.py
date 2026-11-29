@@ -49,6 +49,12 @@ def scene(kind, block=0, mark=False):
     elif kind == "versus":
         for y in range(0, 72, 6):
             draw.rectangle((0, y, 127, y + 2), fill=(60, 60, 220))
+    elif kind == "lobby":
+        for x in range(64, 128, 6):
+            draw.rectangle((x, 0, x + 2, 71), fill=(60, 190, 90))
+    elif kind == "friends":
+        for y in range(0, 72, 5):
+            draw.rectangle((0, y, 62, y + 2), fill=(210, 170, 50))
     if block:
         draw.rectangle((30, 24, 53, 47), fill=(block, block, block))
     if mark:
@@ -376,17 +382,22 @@ class CollectorTests(unittest.TestCase):
                  ("battle", 2000, False), ("battle", 4000, True),  # Second hit confirms; one opening frame.
                  ("battle", 10000, False), ("battle", 40000, False), ("battle", 63999, False),
                  ("battle", 64000, True),  # One frame per minute while the battle lasts.
-                 ("plain", 66000, False), ("battle", 68000, False),  # One unsure frame does not end the run.
-                 ("plain", 70000, True),  # Unrecognised frames always keep the ordinary change policy.
-                 ("battle", 72000, False), ("plain", 74000, False), ("plain", 76000, True),
-                 ("battle", 78000, False), ("battle", 80000, True)]  # A new run keeps its opening frame again.
+                 ("plain", 66000, False), ("battle", 68000, False),  # Too soon to hold; battle continues.
+                 # Mid-battle skill cutscene / damage spike (1-2 unknown frames) is held, then dropped when battle resumes.
+                 ("plain", 70000, False), ("plain", 71500, False), ("battle", 73000, False),
+                 # Real battle exit: 3 consecutive non-battle frames promote the first post-battle frame (74000) in order.
+                 ("plain", 74000, False), ("plain", 76000, False), ("plain", 78000, False),
+                 ("battle", 79000, False), ("battle", 81000, True)]  # A new run keeps its opening frame again.
         for index, (kind, elapsed, saved) in enumerate(steps):
             self.assertEqual(recorder.observe(scene(kind, block=1 + 254 * (index % 2)), elapsed, START), saved, elapsed)
+        self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM held").fetchone()[0], 0)
         self.assertEqual(self.hints(recorder.session_id), [
-            (1, "unknown", 0), (2, "battle", 4000), (3, "battle", 64000), (4, "unknown", 70000),
-            (5, "unknown", 76000), (6, "battle", 80000)])
+            (1, "unknown", 0), (2, "battle", 4000), (3, "battle", 64000), (4, "unknown", 74000),
+            (5, "battle", 81000)])
+        self.assertEqual(self.store.image_bytes, sum(
+            p.stat().st_size for p in (self.store.directory / "images").rglob("*") if p.is_file()))
         # Without templates the same battle frames follow the unchanged change policy.
-        plain = Recorder(self.store, None, pages=Pages(self.root / "none"))
+        plain = Recorder(self.store, None, pages=Pages(self.root / "none", defaults=False))
         self.store.end_session(recorder.session_id, LATER)
         plain.session_id = self.session()
         self.assertEqual([plain.observe(scene("battle", block=1 + 254 * (i % 2)), i * 6000, START) for i in range(4)],
@@ -699,6 +710,45 @@ class CollectorTests(unittest.TestCase):
         finally:
             for temporary in self.root.glob(".export-*.zip"):
                 temporary.unlink(missing_ok=True)
+
+    def test_20_idle_family_builtin_defaults_and_calibration_guard(self):
+        pages = Pages(self.root / "idle", defaults=False)
+        pages.calibrate(scene("lobby"), "lobby")
+        pages.calibrate(scene("friends"), "friends")
+        pages.calibrate(scene("versus"), "versus")
+        # Binding a lobby screen as 'battle' must be rejected before writing page-profiles.json.
+        with self.assertRaises(PageProblem) as wrong:
+            pages.calibrate(scene("lobby"), "battle")
+        self.assertIn("大厅页", str(wrong.exception))
+        self.assertNotIn("battle", pages.ready())
+        # Overlaying the friend drawer on the lobby hall triggers both idle strips without margin self-cancellation.
+        both = Image.new("RGB", (128, 72), (40, 40, 40))
+        draw = ImageDraw.Draw(both)
+        for y in range(0, 72, 5):
+            draw.rectangle((0, y, 62, y + 2), fill=(210, 170, 50))
+        for x in range(64, 128, 6):
+            draw.rectangle((x, 0, x + 2, 71), fill=(60, 190, 90))
+        buf = io.BytesIO()
+        both.save(buf, "PNG")
+        self.assertIn(pages.classify(decode(buf.getvalue()))[0], {"lobby", "friends"})
+        # Lobby -> friends stays in the same idle family: one opening frame, wire hint stays v1 'unknown'.
+        recorder = Recorder(self.store, None, pages=pages)
+        recorder.session_id = session = self.session()
+        self.assertTrue(recorder.observe(scene("lobby", block=10), 0, START))
+        self.assertFalse(recorder.observe(scene("lobby", block=200), 2000, START))
+        self.assertFalse(recorder.observe(scene("friends", block=10), 8000, START))
+        self.assertFalse(recorder.observe(scene("friends", block=200), 20000, START))
+        self.assertTrue(recorder.observe(scene("friends", block=50), 60000, START))  # 60s keepalive.
+        self.assertTrue(recorder.observe(scene("plain", block=250), 68000, START))   # Leaving lobby saves immediately.
+        self.store.end_session(session, LATER)
+        self.assertEqual(self.hints(session), [(1, "unknown", 0), (2, "unknown", 60000), (3, "unknown", 68000)])
+        # Built-in 16:9 defaults are active out of the box and skip non-16:9 screens.
+        default_pages = Pages(self.root / "fresh")
+        self.assertEqual(default_pages.ready(), set())
+        self.assertEqual(default_pages.active(), {"battle", "versus", "lobby", "friends"})
+        square = io.BytesIO()
+        Image.new("RGB", (100, 100), (80, 90, 100)).save(square, "PNG")
+        self.assertEqual(default_pages.classify(decode(square.getvalue())), ("unknown", 0.))
 
 
 if __name__ == "__main__":
