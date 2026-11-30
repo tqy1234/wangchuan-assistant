@@ -91,7 +91,7 @@ flowchart LR
 
 Windows 先落盘再入上传队列。Mac 仅在原图与元数据耐久保存、哈希／格式／尺寸／版本校验成功后确认接收；断网、休眠和 Mac 服务重启不阻塞 Windows 取图。网络恢复后重试未确认观察，重复请求不增业务记录。缓存达到预算时先按从旧到新释放 Mac 已确认帧的本机副本，仍不足才明确停止；不删除尚未确认的数据。该释放默认开启，用户可在采集器界面关闭，关闭后达到预算即停止。
 
-主服务的回环监听、Host／Origin 检查与本机会话令牌继续只用于同机网页。独立接收app仅开放/v1/pair、/v1/frames、/v1/sessions/finish，没有主站/api/session。配对码10分钟内只用一次，长期设备凭据仅存哈希且可撤销；Windows不复用浏览器会话令牌。客户端只连接局域网／私有组网地址，HTTP用于可信私网，TLS保持默认验证，不跟随重定向。ADB只在Windows本机运行。
+主服务的回环监听、Host／Origin 检查与本机会话令牌继续只用于同机网页。独立接收app仅开放/v1/pair、/v1/frames、/v1/sessions/finish，没有主站/api/session。配对码为六位数字，5分钟有效且只用一次；同一来源失败5次后暂拒15分钟，长期设备凭据仅存哈希且可撤销；Windows不复用浏览器会话令牌。客户端只连接局域网／私有组网地址，HTTP用于可信私网，TLS保持默认验证，不跟随重定向。ADB只在Windows本机运行。
 
 Windows EXE构建流程为 .github/workflows/windows-collector.yml，main更新或手动触发产生Artifact，v*标签产生Release；尚未在本会话实际运行GitHub构建，不把工作流存在当作EXE已产出。源码启动自动复用本机.venv；打包后携带运行时，无需用户安装Python／Node。日常在Mac开发，Windows实测；需Windows本地开发时同步源码和锁文件，不复制Mac环境。GitHub只发布源码和构建配置，原图、个人数据库、队列凭据与缓存均排除。
 

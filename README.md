@@ -4,6 +4,8 @@
 
 ## Mac 主站
 
+遇到8765／8766占用或重复启动时，在项目目录双击 restart-mac-service.command。它在Mac本机检查监听PID、程序和工作目录，复用已经健康的本项目服务，或正常退出确认属于本项目的旧服务，再用现有环境启动0.0.0.0:8766接收入口。未知程序占用会停止并显示诊断，不强制结束。两个HTTP入口都通过就绪检查后打开主站，并打印Windows可用的实际IP地址。诊断同时输出到运行窗口和 runtime-data/diagnostics/ 的最新日志，目录会在运行时自动重建，旧日志可清理；正常运行时保持新终端窗口打开，Ctrl+C停止本次启动的服务。启动预检会在环境准备／数据库初始化前报告端口或监听IP问题。
+
 复用 start.py 管理的现有环境，不另建 Conda／venv。首次运行 python3 start.py；已有依赖和网页构建时使用：
 
 ```bash
@@ -20,7 +22,7 @@ python3 start.py --no-install --no-build --receiver-host 你的Mac局域网IP
 
 暂时没有 EXE 时，Windows 安装 Python 3.12，获取仓库源码或下载源码 ZIP，解压后双击 start-collector-windows.cmd。它自动准备本机 .venv，只安装 Pillow 和 platformdirs，复用 MuMu 自带 ADB；无需名士图库、完整后端、Node 或 React 构建。找不到 ADB 时可在启动前设置 WANGCHUAN_ADB 为 MuMu 自带 adb.exe 的实际绝对路径。
 
-启动 MuMu 和游戏、开启 ADB。在 Mac 网页“Windows 接入”生成一次性配对码（10分钟有效）。Windows 采集器填写 Mac 接收地址与配对码，配对后发现／选择模拟器并开始采集。多开时下拉列表用 MuMu 窗口名区分实例，不列出无法对应到窗口的额外端口。Mac 离线不影响本地取图；恢复连接后自动重试。配对凭据只在 Windows 用户数据目录保存，可在 Mac 撤销。不要把凭据发到 GitHub。
+启动 MuMu 和游戏、开启 ADB。在 Mac 网页“Windows 接入”生成一次性配对码（六位数字，5分钟有效，输错5次该来源被拒绝15分钟）。Windows 采集器填写 Mac 接收地址与配对码，配对后发现／选择模拟器并开始采集。多开时下拉列表用 MuMu 窗口名区分实例，不列出无法对应到窗口的额外端口。Mac 离线不影响本地取图；恢复连接后自动重试。配对凭据只在 Windows 用户数据目录保存，可在 Mac 撤销。不要把凭据发到 GitHub。
 
 默认每2秒观察、变化画面至少间隔6秒保存、静止30秒保底；最长4小时，本地 PNG 累计预算4 GiB，包含以前保留的图片。预算不足时先清理 Mac 已确认截图的本机副本，仍不足才停止；尚未回传的数据不会自动清理，已清理过截图的会话不能再导出 ZIP。想在本机保留全部截图，可在采集器界面取消勾选“空间不足时自动清理 Mac 已确认的截图”，此后达到预算即停止采集；该选择保存在数据目录中，重启后仍然有效。采集器默认数据目录为 %LOCALAPPDATA%\WangchuanCollector。首次先验证5—10分钟截图和传输，再做2—3小时实机长跑。短暂页面可能漏采，尚未承诺自动完整。
 
@@ -41,11 +43,17 @@ python start_collector.py --export 会话UUID 输出.zip
 python start_collector.py --calibrate battle 截图.png
 ```
 
-## GitHub 发布与后续更新
+## GitHub 操作与后续更新
 
-在有 GitHub 账号授权的 Mac 上双击 publish-github-macos.command，或运行 python3 tools/publish_github.py。脚本需要 GitHub CLI gh；双击入口在已安装 Homebrew 时可自动安装 gh，然后打开浏览器授权。默认在当前登录账号下创建私有仓库 wangchuan-assistant，审计暂存源码后提交并推送，不覆盖已有异名 origin、不强制推送。明确需要公开时使用 --public。
+仓库为 https://github.com/tqy1234/wangchuan-assistant ，日常 GitHub 操作直接用本机 GitHub CLI（brew install gh，gh auth login 一次即可），不再使用项目内的发布脚本。推送源码前先运行发布审计，再正常提交与推送：
 
-源码与构建流程进入 Git；samples/、runtime-data/、数据库、缓存、虚拟环境、截图、配对凭据均排除。下载代码不会带来当前个人数据库和百科原图，这些留在 Mac。第一次发布后可在 Windows 登录同一 GitHub 账号下载私有仓库产物。以后 Mac 提交并推送 main，Windows 下载新产物或 git pull 后重启源码采集器；采集器数据在用户目录，更新源码不会主动清除队列。
+```bash
+git add -A && python3 -I tools/audit_publication.py && git commit -m "<说明>" && git push
+```
+
+合并 PR 前先审查并确认最新 head 与 CI，合并时固定提交：gh pr merge <编号> --merge --match-head-commit <已审查SHA>。评论 Issue 用 gh issue comment <编号> --body-file <正文文件>。以上均为示例，合并仍须经明确确认。
+
+源码与构建流程进入 Git；samples/、runtime-data/、数据库、缓存、虚拟环境、截图、配对凭据均排除。下载代码不会带来当前个人数据库和百科原图，这些留在 Mac。以后 Mac 提交并推送 main，Windows 下载新产物或 git pull 后重启源码采集器；采集器数据在用户目录，更新源码不会主动清除队列。
 
 ## 架构与数据规范
 

@@ -88,7 +88,8 @@ def create_receiver_app(receiver) -> FastAPI:
 
     @app.post('/v1/pair')
     def pair(request: Request, body: PairRequest):
-        return request.app.state.collector_receiver.pair(body.code, body.collector_id, body.name)
+        source = request.client.host if request.client else None
+        return request.app.state.collector_receiver.pair(body.code, body.collector_id, body.name, source=source)
 
     @app.post('/v1/frames')
     def frame(request: Request, metadata: str = Form(...), image: UploadFile = File(...),

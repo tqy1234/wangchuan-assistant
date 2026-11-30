@@ -11,6 +11,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "tools"))
 from project_environment import ensure_node, inspect_environment, prepare_venv
+sys.path.insert(0, str(ROOT / 'backend/src'))
+from wangchuan.startup_checks import preflight
 
 
 def run(arguments: list[str], cwd: Path = ROOT) -> None:
@@ -37,6 +39,10 @@ def main() -> None:
         return
     if args.check and args.no_build:
         parser.error("--check 需要构建网页，不能同时使用 --no-build")
+    if not (args.setup_only or args.database_only or args.check):
+        receiver_host = args.receiver_host or os.environ.get('WANGCHUAN_RECEIVER_HOST')
+        receiver_port = args.receiver_port if args.receiver_host else int(os.environ.get('WANGCHUAN_RECEIVER_PORT', '8766'))
+        preflight(ROOT, receiver_host, receiver_port)
     python = prepare_venv(ROOT, args.no_install, args.recreate_venv)
     if args.setup_only:
         print("本机 .venv 已准备完成，可用 --no-install 复用。")
