@@ -30,6 +30,7 @@ jobs:
       - run: npm run build
         working-directory: frontend
       - run: node tools/test_grading_state.cjs
+      - run: node tools/test_match_grading.cjs
       - run: node tools/test_analyze_grading_results.cjs
   collector-windows:
     runs-on: windows-latest

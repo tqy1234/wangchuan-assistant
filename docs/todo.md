@@ -1,30 +1,63 @@
-# TODO：采集器固定 UI 锚点页面提示
+# TODO
 
-规格见 [tech-spec.md](tech-spec.md)。评审分支：`feat/anchor-page-hints-pr`（实现来源 `feat/anchor-page-hints`，基于 `main@e4b16cc`）。
+规格见 [tech-spec.md](tech-spec.md)。当前分支：`feat/anchor-page-hints-pr`（包含已合并 PR #7，后续增加本轮离线判卷与选帧修复）。
 
-## P0 — 先做，可独立验证
+## 已完成：采集器固定 UI 锚点（PR #7）
 
-- [x] T1 本地页面标注：为 Mac 端 4 个会话 147 帧生成标注 JSONL（`runtime-data/annotations/page-labels/`，不入库），类别：`bp`／`versus`／`battle`／`other`。
-- [x] T2 离线评估脚本 `tools/eval_page_anchors.py`：锚点签名、NCC 打分、按会话留一统计；用 T1 标注校准各类阈值与领先幅度。
-- [x] T3 `wangchuan_collector/anchors.py` + `anchors_builtin.py`：锚点定义、签名、打分；内置参考由 T2 的脚本生成。
-- [x] T4 `Pages.classify` 合成规则：锚点优先，L1 回退；时间线记录 `anchor_scores`。
-- [x] T5 测试：锚点打分、宽高比回退、旧 `page-profiles.json` 兼容、`test_09` 依赖约束。
+T1–T10 已完成并在本地全量验证：锚点模块、`Pages.classify` 合成、BP 尾帧暂存、离线评估、回归测试、发布审计。原图与本地标签不进仓库。
 
-## P1 — BP 最后观察帧
+## 进行中计划：判卷交付 grading_v1
 
-- [x] T6 `capture.py` BP 尾帧暂存（`bp_tail`）：覆盖、与常规保存去重、离开 BP／停止时转正、BP 期间 1 秒观察。
-- [x] T7 测试：转正顺序、停止转正、崩溃恢复、与对决页／战斗离场暂存互斥。
-- [x] T8 本机校准扩展到 `bp` 与锚点签名，含误校准拦截。
+规格见 tech-spec.md「技术规格：判卷交付（grading_v1）」。
 
-## P2 — 收尾
+### 当前执行顺序（用户已确认；覆盖下文旧优先级）
 
-- [x] T9 回放 4 个会话，记录保存帧数与关键页覆盖；更新 `docs/architecture.md`、`docs/data-contracts.md`、README 相关段落。
-- [x] T10a 全量测试 + 发布审计。
-- [x] T10b 推送并提交 PR（Refs #2 #6）：[PR #7](https://github.com/tqy1234/wangchuan-assistant/pull/7)。
+- [x] R1 核实七局来源，生成有哈希的本地选帧提案；主库只读。
+- [x] R2 复用百科 SIFT 冻结七局 70 个 BP 卡位及 70 个对决诊断卡位，保留原始排名与同侧互斥候选。
+- [x] R3 七局离线判卷页：完整原图、结构化文本、逐卡纠正／未知、结果及我方侧人工确认。
+- [x] R4 版本化导出／恢复，分校准集和保留集报告单卡与整队准确率、覆盖率；无人工真值不报成绩。
+- [x] R5 回归测试、生成实际本地交付页和说明；PR #7 的 Windows SQLite 连接问题已修复，两平台 CI 通过并已合并。
 
-T1–T10 已完成；实现提交为 `124407d`，评审分支为 `feat/anchor-page-hints-pr`，PR #7 等待审查及 CI，尚未合并。原主仓库的未提交修改保持原样，原图和本地标签不加入源码提交。
+交付批次：`runtime-data/match-grading/f686e9a47d5c6f130615/index.html`（位于原主仓库本地数据目录）。用户已完成首轮判卷（r442，BP 67/70 已判）；原始预测和人工文件保留。本轮将上一轮判卷实现与选帧、缺失原因修复一并交付 GitHub。
 
-## 待补数据（不阻塞本分支）
+实时接口（G11/G12）、Windows 部署与采样调整（G2/G3）、自动删图（G13）、自动参考入库（G9）后置。本轮不需要它们才能开展人工判卷。
 
-- [ ] D1 补采 8–12 局正式金戈演武，每局采到结算页再停 → 追加 `result`／`ban`／`history` 锚点。
-- [ ] D2 Windows `timeline/` 拷到 Mac，在 2 秒连续数据上复核阈值。
+### P0 — 先让每局有 3–4 张可判的图
+
+- [x] G1a PR #7 修复 Windows CI 后合并。
+- [ ] G1b Windows 采集器部署与实际版本核对（后置）。
+- [ ] G2 `result` 锚点：结算横幅两类模板（现有"大获全胜"样本；失败页待补采，先只做胜方）。测试：不把大厅／匹配中／战绩页判成结算。
+- [ ] G3 离场窗口最优暂存：战斗离场后 12 秒 1 秒观察，保留窗口内 `result` 得分最高帧，替换"首个离场候选"。测试：过场帧不被转正、停止时转正、崩溃恢复。
+- [ ] G4 判卷帧选择器（Mac）：每组按 `lineup`／`versus`／`battle`／`result` 选 ≤ 4 帧写入 `capture_groups.data_json.grading`；缺槽显式标注。
+- [ ] G5 结构化文本生成：只写可观测事实 + `frame_id` 来源 + `missing`；胜负二值，低于阈值给 `null`。
+- [ ] G6 判卷 UI：一局一屏，4 图 + 文本 + "已判"标记；点文本跳到对应截图。
+- [ ] G7 回归集：338 帧会话 + 4 个短会话固化为只读用例（7 组、7 versus、1 结算），纳入 `tools/` 测试。
+
+- [x] G8 英雄名识别，首轮判卷完成（2026-11-30）：BP 页 67/70 已判，top-1 64/64 = 100%、0 错；未知 3 个全是屏幕 `slot 9`，原因是截帧时"选择中"未锁定，不是识别错误（见 tech-spec 8.15；位置不代表逐手顺序）。
+- [ ] G8a BP 尾段锁定（P0，代码就绪，实采待验收）：① Windows 核对并更新本轮分支，重启启用 PR #7 的 `bp_tail`；② 组内对决前最后一张有 BP 提示的帧规则及单测已完成；③ 剪影自动检测仍为可选后续项。验收：Windows 重采 1 局，BP 10 槽全部可判。
+- [ ] G8b 对决页兜底标定（P1 起）：先人工标 1–2 局对决页量 top-1；≥ 80% 才启用"BP 已知 9 人 → 对决补 `slot 9`"并加同侧互斥；否则该槽保持 `unknown`。当前对决候选不可信（match-3 抽查全错），开关默认关闭。
+- [x] G8c 结构化文本 `missing_reason`：人工区分 `bp_not_locked`／`bp_unreadable`／`versus_pending`／`not_captured`；摘要逐槽输出，原因单独计数，旧导出恢复兼容。
+- [x] G8a-0 用户确认执行；先发布 Issue #2 补充调查、修正版本及槽位推断、明确离线与实机验收边界。
+- [x] G8a-1（P0）实现最后 BP 选帧与来源绑定、对决边界和缺帧回归；未知提示保留人工提案。
+- [x] G8c-1（P0）人工缺失原因及版本兼容导出／导入、摘要与计数回归。
+- [x] G8a-2（P0）验证上一轮判卷工具与本轮修复，更新 Windows 分支操作说明；发布时提交推送并回填 Issue #2。
+- [ ] G9 判卷页英雄点选入库：点一次名字即成为图鉴参考，未命中保留 `unknown`。
+
+### P1 — 完整率与通道
+
+- [ ] G10 `history` 锚点 + "胜／败"两字形模板 + 行→局按 **行数/行序 + 结束时间** 映射（L0+L1 唯一才写，`null` 优于猜）；对手头像集合只做交叉校验。
+- [ ] G11 新增可选提示接口 `POST /api/collector/hints`（独立 schema，v1 帧协议不动）：只传 `{session_id, frame_id, side, slot, character_id, score}`；旧接收端 404 时采集器静默降级。
+- [ ] G12 BP 逐手卡位标定（现有 `completed_bp_boxes` 只覆盖完成页），用于实时 BP 建议。
+- [ ] G13 存储保留：已判组仅留 4 槽帧 + 战绩页，其余战斗帧清理并留缩略图清单；未判组不删。
+- [ ] G14 操作协议写入 README 与判卷页提示：结算页停 2 秒、结束前打开战绩页停 3 秒。
+
+### P2 — 之后再说
+
+- [ ] G15 图鉴匹配长期 < 90% 时，再评估 MobileNet 级小模型（2–5 MB）；当前不训练。
+- [ ] G16 Mac `capture_pages.py` 切局改用锚点（需先有连续时间线数据）。
+- [ ] G17 `--calibrate` 扩展到 `result`／`history` 锚点；ADB 自动滑动战绩页。
+
+## 待补数据
+
+- [ ] D1 补采 1–2 局失败（"虽败犹荣"／"败北"）结算页，否则失败类无参考。
+- [ ] D2 如需验证连续观察下的完整率，把 Windows `timeline/` 拷到 Mac（320×180，约 512 MiB 上限）。
