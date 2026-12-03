@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const crypto = require('node:crypto');
 
 const source = fs.readFileSync(path.join(__dirname, 'capture_review.js'), 'utf8')
-  .replace('  init();\n})();', '  globalThis.__test = {updateFrame, updateMatch, classificationReport, matchReview, grade, binding, sha256, validate, state};\n  init();\n})();');
+  .replace('  init();\n})();', '  globalThis.__test = {updateFrame, updateMatch, classificationReport, matchReview, grade, binding, sha256, validate, migrate, selectCandidate, candidateText, text, keyboard, frameReview, filteredFrames, confirmFrame, state};\n  init();\n})();');
 const frame = (id, seq, page, mode = 'unknown') => ({
   frame_id:id, session_id:'session', sequence:seq, sha256:'hash-'+id, image_url:'evidence/'+id+'.png',
   page_proposal:page, mode_proposal:mode, should_capture:page==='result'?'yes':'no', collector_page_hint:'unknown', match_id:'m1',
@@ -20,10 +20,10 @@ const match={match_id:'m1',session_id:'session',first_sequence:1,last_sequence:2
 const batch={batch_id:'test',manifest_fingerprint:'manifest',assembly_fingerprint:'assembly'};
 const dom=new Map();
 function element(id){if(!dom.has(id))dom.set(id,{id,textContent:id==='capture-review-data'?JSON.stringify({batch,frames,matches:[match]}):'',
-  value:id==='page-filter'||id==='frame-status'||id==='session-filter'?'all':'',innerHTML:'',hidden:false,
+  value:['page-filter','frame-status','session-filter','diagnostic-filter'].includes(id)?'all':'',innerHTML:'',hidden:id==='modal',
   classList:{add(){},remove(){}},addEventListener(){},insertAdjacentHTML(){},querySelectorAll(){return[];}});return dom.get(id);}
 const storage=new Map();
-const context={document:{getElementById:element,querySelectorAll(){return[];}},
+const context={document:{addEventListener(){},getElementById:element,querySelectorAll(){return[];}},
   localStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
   alert:message=>{throw new Error('Unexpected alert: '+message)},console,TextEncoder};
 vm.runInNewContext(source,context);

@@ -22,11 +22,16 @@ REGIONS = {
     "versus": ((0, 0, 1, .13), (.44, .25, .56, .8), (0, .91, 1, 1)),
     "lobby": ((.79, 0, .99, .08), (.50, .91, .99, .99)),
     "friends": ((0, 0, .095, .99), (.11, 0, .48, .08), (.11, .89, .48, .99)),
+    # Calibration-only hints: no built-in result/history template is assumed valid.
+    "result": ((.25, .05, .75, .24), (.15, .83, .85, .98)),
+    "history": ((.02, .02, .45, .15), (.02, .2, .15, .85)),
 }
-LABELS = {"bp": "BP页", "battle": "战斗页", "versus": "对决页", "lobby": "大厅页", "friends": "好友页"}
+LABELS = {"bp": "BP页", "battle": "战斗页", "versus": "对决页", "lobby": "大厅页", "friends": "好友页",
+          "result": "结算页", "history": "历史页"}
 # The friend drawer opens over the lobby hall, so both belong to the same idle family and
 # must not disqualify each other on margin when both HUD strips are visible at once.
-FAMILIES = {"bp": "bp", "battle": "battle", "versus": "versus", "lobby": "idle", "friends": "idle"}
+FAMILIES = {"bp": "bp", "battle": "battle", "versus": "versus", "lobby": "idle", "friends": "idle",
+            "result": "result", "history": "history"}
 
 
 class PageProblem(ValueError):
@@ -73,7 +78,7 @@ class Pages:
                 if self.path.stat().st_size > 2 * 1024 * 1024:
                     raise ValueError
                 value = json.loads(self.path.read_text("utf-8"))
-                if value["version"] != VERSION or not isinstance(value["profiles"], list) or len(value["profiles"]) > 12:
+                if value["version"] != VERSION or not isinstance(value["profiles"], list) or len(value["profiles"]) > 2 * len(REGIONS):
                     raise ValueError
                 for item in value["profiles"]:
                     values = item["features"]

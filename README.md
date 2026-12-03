@@ -1,6 +1,6 @@
 # 忘川个人 BP 助手
 
-个人向、新区五选五工具。Mac 运行主站、数据库、图库、判卷与分析；Windows 运行独立 MuMu 采集器。截图先保存在 Windows，网络恢复后补传，也可导出离线包导入 Mac。页面和对局组为候选，人物、完整 BP、对手与胜负仍须复核；OCR、完整战报与实时建议尚未完成。
+个人向、新区五选五工具。Windows新版预览集成MuMu关键帧采集、本地候选局数据库、持续报告和便携证据导出；Mac主站用于可选回传、图库、判卷与汇总。页面和局边界仍为候选，中文OCR、完整阵容/胜负自动提取及实时BP建议尚未完成。
 
 ## Mac 主站
 
@@ -14,44 +14,38 @@ python3 start.py --no-install --no-build --receiver-host 你的Mac局域网IP
 
 首次获取 GitHub 源码后，Mac 需要 Python 3.11—3.13（建议3.12）和 Node.js 22／24 LTS 构建网页。后续更新前端需去掉 --no-build。Windows 双击 start-windows.cmd 时，若系统没有 Node.js 22／24，会自动下载官方 Node.js 22 到项目 .node 再构建网页；采集器入口不需要 Node。数据默认 runtime-data/，可用 WANGCHUAN_DATA_DIR 覆盖。启动会增量迁移到0005；不要跨系统复制 .venv／node_modules，不共享运行中的 SQLite。
 
-## Windows 采集器
+## Windows 关键帧采集与本地复盘（开发预览）
 
-发布到 GitHub 后，main 分支更新会运行 Build Windows collector，完成后在 Actions 的 Artifacts 下载 WangchuanCollector-windows-x64；版本标签 v* 还会自动生成 Release。解压后双击 WangchuanCollector.exe，EXE 不需要安装 Python／Node。Windows EXE 必须由 Windows 构建环境产出，仓库源码不等于已经构建好的 EXE。
+新版源码默认启用关键帧模式和本地复盘，不需先配对或保持Mac在线。双击 `start-collector-windows.cmd` 自动复用/准备本机Python环境，只安装Pillow和platformdirs，无需Node、主站数据库或百科全索引。MuMu需先启动并开启ADB；找不到ADB时可设置 `WANGCHUAN_ADB` 为MuMu自带adb.exe绝对路径。新默认数据目录为 `%LOCALAPPDATA%\WangchuanWorkbench`；`--legacy`默认使用旧的WangchuanCollector目录。两者分开避免旧EXE清理新版报告来源，不会自动搬迁旧队列或配对配置；可用 `--data-dir`显式选择目录，不要用旧EXE重新接管已生成报告的目录。
 
-暂时没有 EXE 时，Windows 安装 Python 3.12，获取仓库源码或下载源码 ZIP，解压后双击 start-collector-windows.cmd。它自动准备本机 .venv，只安装 Pillow 和 platformdirs，复用 MuMu 自带 ADB；无需名士图库、完整后端、Node 或 React 构建。找不到 ADB 时可在启动前设置 WANGCHUAN_ADB 为 MuMu 自带 adb.exe 的实际绝对路径。
+窗口内发现/选择设备并开始采集，“打开本地复盘”用本机浏览器查看报告，“导出报告包”可选择某会话导出HTML、Markdown、JSON、分析上下文和来源图片的便携ZIP。后台约2秒检查持久队列，页面约5秒刷新；这些间隔不是已验证端到端延迟。停止采集会先转正末帧，再完成报告刷新；重启可读取既有报告。网页只监听随机本机端口，没有启动采集/控制ADB的HTTP接口。
 
-启动 MuMu 和游戏、开启 ADB。在 Mac 网页“Windows 接入”生成一次性配对码（10分钟有效）。Windows 采集器填写 Mac 接收地址与配对码，配对后发现／选择模拟器并开始采集。多开时下拉列表用 MuMu 窗口名区分实例，不列出无法对应到窗口的额外端口。Mac 离线不影响本地取图；恢复连接后自动重试。配对凭据只在 Windows 用户数据目录保存，可在 Mac 撤销。不要把凭据发到 GitHub。
+当前实际能力是页面候选分段、关键图浏览、证据/缺项检查和报告导出；中文OCR、玩家/名士提取、自动胜负和可靠退出局拆分尚未接通。所有人物、阵容和结果未知时保持未知。页面提示不是事实确认，候选局可能串局或漏局。BP变化候选不等于锁定事件，也不能保证完整逐手BP。
 
-默认每2秒观察、变化画面至少间隔6秒保存、静止30秒保底；最长4小时，本地 PNG 累计预算4 GiB，包含以前保留的图片。预算不足时先清理 Mac 已确认截图的本机副本，仍不足才停止；尚未回传的数据不会自动清理，已清理过截图的会话不能再导出 ZIP。想在本机保留全部截图，可在采集器界面取消勾选“空间不足时自动清理 Mac 已确认的截图”，此后达到预算即停止采集；该选择保存在数据目录中，重启后仍然有效。采集器默认数据目录为 %LOCALAPPDATA%\WangchuanCollector。首次先验证5—10分钟截图和传输，再做2—3小时实机长跑。短暂页面可能漏采，尚未承诺自动完整。
+默认保存策略：BP保留最新末帧，并按局部变化限量留候选（至少间隔10秒，每段最多6张）；对决/结果/历史各保留识别段内最高页面分候选，未保证它最清晰；战斗连续确认后每段首张，不再每分钟累计。范围外/unknown不存正式PNG，低清诊断每30秒最多一张、总预算64MiB。正常局3–5张是核心目标，额外BP候选与页面反复切换可能增图，当前尚未按完整局验证数量。history目前每段只留一张，尚不能保证滚动历史列表全覆盖。
 
-战斗动画与大厅闲置占保存量的大头。采集器内置 16:9 固定 UI 参考：BP 分类栏、对决大字和战斗右上按钮使用归一化相关比对，只需 Pillow，不训练模型；大厅与好友页沿用条带模板。识别出的战斗页与大厅／好友闲置压到约每分钟一张，战斗中途短暂的大招特写与飘字遮挡经暂存复核后过滤，对决页每段保留最佳一张辅助 Mac 分局。
+BP/对决/战斗有内置16:9锚点；结果和历史页没有内置可靠模板，需在“页面模板”里用实际画面或PNG校准。未识别的潜在结果只留诊断，因此首次实测须核对结算覆盖，不能把有界留图误认为零漏采。非16:9要逐类校准。页面得分不是正确概率。
 
-BP 期间约每秒观察，常规变化帧照常保存，同时用单个磁盘暂存位保住最新一次识别为 BP 的观察。离开 BP、连续两次未识别、停止或崩溃恢复时转正；它不能保证最后观察已选满十人，也不能补回采样间隙中的画面。非 16:9 画面不使用锚点，可校准战斗／对决／大厅／好友的旧模板；BP 锚点仍需 16:9。页面提示不确定时按原变化帧策略处理。
+采集队列仍为 `queue.sqlite3`；可重建的候选局/报告另存在 `replay.sqlite3`。新增的是Windows候选记录，不是Mac已确认Match入库。报告引用会话持久固定本地图片，不因Mac ACK而自动删除。达到原PNG预算4GiB时关键帧模式停止，需手动归档或换数据目录，不覆盖旧报告来源。旧版本已清理的图片不能恢复，报告会标出缺失。未来统一client库迁移尚未执行。
 
-本轮更新（2026-11-30）Windows 使用 **`feat/anchor-page-hints-pr`** 分支。它包含已合并 PR #7 的采集器和本轮离线判卷修复；采集器无需安装 OpenCV。先正常停止并关闭采集器，再在源码目录执行：
-
-```powershell
-git fetch origin
-git switch feat/anchor-page-hints-pr
-git pull --ff-only origin feat/anchor-page-hints-pr
-git branch --show-current
-git log -1 --oneline
-```
-
-核对最后一条输出与本轮交付的提交号一致，再双击 `start-collector-windows.cmd`；不要继续运行此前打开的旧进程或旧 EXE。若用 ZIP 下载源码，选择该分支的源码包。配对及待传队列仍位于 `%LOCALAPPDATA%\WangchuanCollector`，不复制 Mac 的虚拟环境或数据库。重采一局，经过最后一手锁定、对决并停留结算页至少 2 秒再停止；在 Mac 核对 BP 最后一槽是否已锁定。真实 Windows 验收完成前，不将每秒观察等同于十人完整保证。
-
-“页面模板”支持当前画面或 PNG 文件校准，点“清除”恢复内置参考。BP 请选分类栏清楚的画面，战斗页请在右上按钮和底部行动条可见、没有技能特写时校准；对决页可事后从 images/ 选择 PNG。每次观察另存低清图到 timeline/，索引含各类锚点分数，供本机核对，不上传。离线评估用法和当前样本局限见 [锚点规格](docs/tech-spec.md)。
-
-停止会话后可导出离线 ZIP，在 Mac 网页“Windows 接入”选择“校验并导入采集包”。包只含版本化清单和 PNG，不含密钥或数据库；重复回传／导入复用相同观察，文件哈希去重不合并不同对局。导入中途失败保留已接收部分，可重试；中断采集会话导出的包仅表示现存素材，不证明对局完整。采集器关闭前等待取图与传输线程退出。
-
-源码 CLI 也可运行以下入口；同一数据目录一次只允许一个采集器，执行 CLI 同步或导出前先关闭 GUI：
+Mac同步保持可选：在Mac网页生成有效配对码，再在采集器填写接收地址/配对码。仅使用可信局域网或私有组网，配对凭据不进入报告/离线包。普通采集包ZIP兼容Mac v1导入；报告证据ZIP是独立格式，不能冒充采集包导入。报告包只包含这次选定会话及其来源，不含队列数据库、配置凭据或全部诊断。
 
 ```bash
+python start_collector.py                       # 新默认：关键帧＋本地复盘
+python start_collector.py --legacy              # 旧变化帧策略，不自动启用报告
+python start_collector.py --legacy --replay     # 旧策略也生成候选报告，引用会话保留图片
 python start_collector.py --discover
-python start_collector.py --sync-once
-python start_collector.py --export 会话UUID 输出.zip
-python start_collector.py --calibrate battle 截图.png
+python start_collector.py --calibrate result 结算.png
+python start_collector.py --calibrate history 历史.png
+python start_collector.py --report 会话UUID 本地复盘.zip
+python start_collector.py --export 会话UUID Mac采集包.zip
 ```
+
+CLI导出/同步前关闭GUI，同一数据目录只允许一个客户端。新版实现目前在功能工作树，尚未推送；下载远端旧提交或旧EXE不会得到这些功能。以随后明确交付的源码包/提交和构建产物为准，不以分支名代替版本核验。
+
+现有 `Build Windows collector` 已加入关键帧与本地复盘测试，Windows PyInstaller会将新模块打入 `WangchuanCollector.exe`，无需安装Python/Node；本轮未生成或验证新EXE。整包发布前先跑2–3个新会话8–12局，以及2–3小时Windows MuMu长跑，覆盖正常胜负、退出、中断、角色切换、停止重启、离线、空间及升级。提交/CI和用户实测后再确认具体PR合并。
+
+知识库与推理接口位于 `wangchuan_replay.analysis`：输入绑定报告/知识/卡池修订，仅已审且版本一致的知识可进入上下文。默认不配置模型、不联网。分析只保存派生附件，引用错误/过期快照会拒绝；新报告修订使旧分析不再作为当前结果。在线提供方和模型配置界面仍待接入。
 
 ## 七局离线判卷（先审核，再评估名字）
 
@@ -71,11 +65,22 @@ node tools/test_match_grading.cjs /path/to/index.html
 
 前五局作为校准集、后两局作为保留集，BP 与对决页分别报单卡首选／Top3、整队全对率和覆盖数。只有人工身份真值才进入准确率分母；未判、未知、坏裁剪分别计数。历史单张完成页的 10/10 不代表新七局准确率。
 
-## GitHub 发布与后续更新
+## GitHub 操作与后续更新
 
-在有 GitHub 账号授权的 Mac 上双击 publish-github-macos.command，或运行 python3 tools/publish_github.py。脚本需要 GitHub CLI gh；双击入口在已安装 Homebrew 时可自动安装 gh，然后打开浏览器授权。默认在当前登录账号下创建私有仓库 wangchuan-assistant，审计暂存源码后提交并推送，不覆盖已有异名 origin、不强制推送。明确需要公开时使用 --public。
+日常 GitHub 操作直接使用本机 GitHub CLI（Mac 可用 `brew install gh` 安装，再运行 `gh auth login` 授权）和 Git。提交前审阅差异，只暂存本次需要发布的源码；发布审计检查的是 Git 索引，需在暂存后、提交前运行。以下为操作示例：
 
-源码与构建流程进入 Git；samples/、runtime-data/、数据库、缓存、虚拟环境、截图、配对凭据均排除。下载代码不会带来当前个人数据库和百科原图，这些留在 Mac。第一次发布后可在 Windows 登录同一 GitHub 账号下载私有仓库产物。以后 Mac 提交并推送 main，Windows 下载新产物或 git pull 后重启源码采集器；采集器数据在用户目录，更新源码不会主动清除队列。
+```bash
+git diff
+git add <本次确认的文件路径>
+python3 -I tools/audit_publication.py
+# 审计通过后再提交与推送
+git commit -m "<说明>"
+git push
+```
+
+PR 合并前先审查最新提交与 CI，并取得对该 PR 的明确确认；合并时用 `gh pr merge <编号> --merge --match-head-commit <已审查SHA>` 固定已审查的提交。
+
+源码与构建流程进入 Git；samples/、runtime-data/、数据库、缓存、虚拟环境、截图、配对凭据均排除。下载代码不会带来当前个人数据库和百科原图，这些留在 Mac。仓库当前为公开仓库；Actions产物访问以GitHub当时页面要求为准。以后 Mac 提交并推送 main，Windows 下载新产物或 git pull 后重启源码采集器；采集器数据在用户目录，更新源码不会主动清除队列。
 
 ## 架构与数据规范
 
@@ -94,6 +99,8 @@ samples/ 是输入留存，runtime-data/ 保存业务数据。现有离线判卷
 ```bash
 .venv/bin/python -m pytest backend/tests -q
 .venv/bin/python -I tools/test_collector.py
+.venv/bin/python -I tools/test_keyframe_recorder.py
+.venv/bin/python -I tools/test_local_replay.py
 python3 -I tools/test_base_database.py
 python3 -I tools/test_visual_material_schema.py
 node tools/test_grading_state.cjs

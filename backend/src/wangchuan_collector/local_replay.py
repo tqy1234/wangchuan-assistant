@@ -1,0 +1,120 @@
+"""Session report lifecycle on the collector: rebuild on durable queue changes only."""
+from __future__ import annotations
+
+import json
+import threading
+from pathlib import Path
+
+from wangchuan_replay.analysis import analysis_context, validate_analysis
+from wangchuan_replay.reporting import html_report
+
+REFRESH_SECONDS = 2.0
+
+
+class LocalReplay:
+    def __init__(self, store, replay_store, directory: Path):
+        self.store, self.replay = store, replay_store
+        self.directory = Path(directory) / "reports"
+        self.lock = threading.RLock()
+        self.wake = threading.Event()
+        self.stop_event = threading.Event()
+        self.thread = None
+        self.last_error = ""
+
+    def start(self):
+        if self.thread is None:
+            self.thread = threading.Thread(target=self.run, name="collector-replay", daemon=True)
+            self.thread.start()
+
+    def stop(self):
+        self.stop_event.set()
+        self.wake.set()
+
+    def request(self):
+        self.wake.set()
+
+    def run(self):
+        # Periodic refresh is independent of capture/GUI state, including stopped sessions.
+        while not self.stop_event.is_set():
+            self._refresh()
+            self.wake.wait(REFRESH_SECONDS)
+            self.wake.clear()
+        # Caller stops this worker only after capture has drained its held frame.
+        self._refresh()
+
+    def _refresh(self):
+        try:
+            self.rebuild()
+        except Exception:
+            self.last_error = "本地报告刷新失败；采集与截图不受影响，请保留数据目录后重试。"
+
+    def rebuild(self) -> bool:
+        with self.lock:
+            changed = False
+            for session, frames in self.store.replay_snapshots():
+                _, updated = self.replay.update(session, frames)
+                changed = changed or updated
+            self.last_error = ""
+            return changed
+
+    def report(self, session_id=None) -> dict:
+        """Latest stored projection; rebuilding is the caller's choice (never on UI tick)."""
+        if session_id:
+            return self.replay.get(session_id)
+        reports = self.replay.list_reports()
+        if not reports:
+            raise ValueError("尚无本地报告")
+        return reports[0]
+
+    def media_urls(self, report) -> dict:
+        urls = {}
+        for record in report["records"]:
+            for item in record["evidence"]:
+                urls[item["frame_id"]] = item.get("path")
+        for item in report.get("history_supplements", []):
+            urls[item["frame_id"]] = item.get("path")
+        return urls
+
+    def render(self, session_id=None, *, refresh=False, base="") -> str:
+        """base is the URL/relative prefix in front of the data directory for images."""
+        try:
+            report = self.report(session_id)
+        except ValueError:
+            if session_id:
+                raise
+            report = {'records': [], 'revision': 0, 'session_state': '尚未采集',
+                      'history_supplements': [], 'unassigned_observations': []}
+        urls = {}
+        root = (self.store.directory / 'images').resolve()
+        for frame_id, path in self.media_urls(report).items():
+            if path:
+                target = (self.store.directory / path).resolve()
+                if target.is_relative_to(root) and target.is_file():
+                    urls[frame_id] = base + Path(path).as_posix()
+        return html_report(report, urls, refresh=refresh)
+
+    def export(self, session_id, destination: Path) -> Path:
+        """Portable ZIP snapshot, independent of this machine's source directory."""
+        from .replay_export import export_report
+        self.rebuild()  # Includes durable queue changes before choosing the report revision.
+        return export_report(self.replay.get(session_id), self.store.directory, destination)
+
+    def import_analysis(self, path: Path) -> dict:
+        """Optional LLM output: validated against the current snapshot, never applied to facts."""
+        result = json.loads(Path(path).read_text("utf-8"))
+        session_id = result.get("session_id")
+        report = self.replay.get(session_id)
+        context = analysis_context(report)
+        validate_analysis(result, context)
+        with self.replay.lock, self.replay.db:
+            self.replay.db.execute("INSERT OR REPLACE INTO analysis_results VALUES (?,?)",
+                                   (context["context_sha256"], json.dumps(result, ensure_ascii=False)))
+        return {"stored": True, "applied_to_records": False}
+
+    def analysis_results(self, session_id):
+        report = self.replay.get(session_id)
+        context = analysis_context(report)
+        with self.replay.lock:
+            row = self.replay.db.execute("SELECT body FROM analysis_results WHERE context_sha=?",
+                                         (context["context_sha256"],)).fetchone()
+        return json.loads(row["body"]) if row else None
