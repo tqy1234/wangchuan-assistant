@@ -161,8 +161,8 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
     ttk.Separator(frame).grid(row=8, column=0, columnspan=3, sticky="ew", pady=8)
     ttk.Label(frame, text="Mac 接收地址").grid(row=9, column=0, sticky="w")
     ttk.Entry(frame, textvariable=server).grid(row=9, column=1, columnspan=2, sticky="ew", padx=(10, 0), pady=5)
-    ttk.Label(frame, text="一次性配对码").grid(row=10, column=0, sticky="w")
-    ttk.Entry(frame, textvariable=code, show="•").grid(row=10, column=1, sticky="ew", padx=10, pady=5)
+    ttk.Label(frame, text="六位配对码").grid(row=10, column=0, sticky="w")
+    ttk.Entry(frame, textvariable=code, width=8).grid(row=10, column=1, sticky="w", padx=10, pady=5)
 
     def pair():
         address, pairing_code = server.get(), code.get()

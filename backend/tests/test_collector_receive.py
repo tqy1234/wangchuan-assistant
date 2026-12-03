@@ -1,9 +1,12 @@
 import hashlib
 import io
 import json
+import re
 import stat
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -11,13 +14,13 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from PIL import Image
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from wangchuan.annotation_types import WorkflowProblem
 from wangchuan.capture_models import CaptureFrame, CaptureGroup, CaptureSession
 from wangchuan.collector_api import create_collector_router, create_receiver_app
 from wangchuan.collector_models import CollectorDevice, CollectorFrame, CollectorPairing
-from wangchuan.collector_receive import CollectorReceiver
+from wangchuan.collector_receive import MAX_PENDING_PAIRINGS, PAIRING_MAX_FAILURES, PAIRING_BLOCK_SECONDS, CollectorReceiver
 from wangchuan.database import Database
 from wangchuan.models import Evidence
 
@@ -93,6 +96,8 @@ def bundle(path, frames, raws, **updates):
 
 def test_pairing_once_expiry_rotation_and_revocation(receiver):
     pairing = receiver.create_pairing('设备')
+    assert re.fullmatch(r'\d{6}', pairing['code'])  # Six digits, not a URL-safe token.
+    assert 0 < (datetime.fromisoformat(pairing['expires_at']) - datetime.now(timezone.utc)).total_seconds() <= 5 * 60
     cid = str(uuid4())
     result = receiver.pair(pairing['code'], cid, '设备')
     token = result['token']
@@ -114,6 +119,56 @@ def test_pairing_once_expiry_rotation_and_revocation(receiver):
     receiver.revoke(cid)
     problem(401, lambda: receiver.receive(token2, metadata(cid), png()))
     assert receiver.revoke(cid)['status'] == 'revoked'
+
+
+def test_pairing_guessing_is_throttled_per_source(receiver, monkeypatch):
+    tick = [1000.0]
+    monkeypatch.setattr('wangchuan.collector_receive.time', SimpleNamespace(monotonic=lambda: tick[0]))
+    cid = str(uuid4())
+    for _ in range(PAIRING_MAX_FAILURES):  # Wrong codes from one LAN host: plain failures.
+        problem(403, lambda: receiver.pair('000000', cid, '设备', source='192.168.1.50'))
+    problem(429, lambda: receiver.pair('000000', cid, '设备', source='192.168.1.50'))  # Locked from here on.
+    right = receiver.create_pairing()
+    problem(429, lambda: receiver.pair(right['code'], cid, '设备', source='192.168.1.50'))  # Even a valid code.
+    receiver.pair(right['code'], str(uuid4()), '别的机器', source='192.168.1.51')  # Other sources unaffected.
+    again = receiver.create_pairing()
+    tick[0] += PAIRING_BLOCK_SECONDS + 1  # Expiry resets the failures without editing internal state.
+    wrong = '000000' if again['code'] != '000000' else '111111'
+    problem(403, lambda: receiver.pair(wrong, cid, '设备', source='192.168.1.50'))
+    receiver.pair(again['code'], cid, '设备', source='192.168.1.50')
+    assert '192.168.1.50' not in receiver._pairing_failures  # Success clears the counter.
+
+
+def test_pairing_leading_zero_and_collision_retry(receiver, monkeypatch):
+    values = iter((42, 42, 314))
+    monkeypatch.setattr('wangchuan.collector_receive.secrets.randbelow', lambda limit: next(values))
+    first = receiver.create_pairing()
+    second = receiver.create_pairing()
+    assert first['code'] == '000042' and second['code'] == '000314'
+    receiver.pair(first['code'], str(uuid4()), 'first')
+    receiver.pair(second['code'], str(uuid4()), 'second')
+
+
+def test_parallel_wrong_codes_cannot_bypass_attempt_limit(receiver):
+    def attempt(_):
+        try:
+            receiver.pair('000000', str(uuid4()), '设备', source='192.168.1.55')
+        except WorkflowProblem as exc:
+            return exc.status
+        return 200
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        statuses = list(pool.map(attempt, range(16)))
+    assert statuses.count(403) == PAIRING_MAX_FAILURES
+    assert statuses.count(429) == 16 - PAIRING_MAX_FAILURES
+
+
+def test_pending_pairings_are_capped(receiver):
+    for _ in range(MAX_PENDING_PAIRINGS):
+        assert re.fullmatch(r'\d{6}', receiver.create_pairing()['code'])
+    problem(429, receiver.create_pairing)
+    with receiver.db.write() as session:
+        session.execute(delete(CollectorPairing).where(CollectorPairing.name == '采集器'))
+    assert re.fullmatch(r'\d{6}', receiver.create_pairing()['code'])  # Room again once codes are gone.
 
 
 def test_strict_wire_metadata_and_device_identity(receiver):

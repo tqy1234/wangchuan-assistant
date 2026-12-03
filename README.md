@@ -4,6 +4,8 @@
 
 ## Mac 主站
 
+遇到8765／8766占用或重复启动时，在项目目录双击 restart-mac-service.command。它在Mac本机检查监听PID、程序和工作目录，复用已经健康的本项目服务，或正常退出确认属于本项目的旧服务，再用现有环境启动0.0.0.0:8766接收入口。未知程序占用会停止并显示诊断，不强制结束。两个HTTP入口都通过就绪检查后打开主站，并打印Windows可用的实际IP地址。诊断同时输出到运行窗口和 runtime-data/diagnostics/ 的最新日志，目录会在运行时自动重建，旧日志可清理；正常运行时保持新终端窗口打开，Ctrl+C停止本次启动的服务。启动预检会在环境准备／数据库初始化前报告端口或监听IP问题。
+
 复用 start.py 管理的现有环境，不另建 Conda／venv。首次运行 python3 start.py；已有依赖和网页构建时使用：
 
 ```bash
@@ -21,6 +23,8 @@ python3 start.py --no-install --no-build --receiver-host 你的Mac局域网IP
 窗口内发现/选择设备并开始采集，“打开本地复盘”用本机浏览器查看报告，“导出报告包”可选择某会话导出HTML、Markdown、JSON、分析上下文和来源图片的便携ZIP。后台约2秒检查持久队列，页面约5秒刷新；这些间隔不是已验证端到端延迟。停止采集会先转正末帧，再完成报告刷新；重启可读取既有报告。网页只监听随机本机端口，没有启动采集/控制ADB的HTTP接口。
 
 当前实际能力是页面候选分段、关键图浏览、证据/缺项检查和报告导出；中文OCR、玩家/名士提取、自动胜负和可靠退出局拆分尚未接通。所有人物、阵容和结果未知时保持未知。页面提示不是事实确认，候选局可能串局或漏局。BP变化候选不等于锁定事件，也不能保证完整逐手BP。
+
+需要Mac同步时，在Mac网页“Windows接入”生成六位配对码（5分钟有效，同来源输错5次暂拒15分钟），再在采集器填写接收地址和配对码。未配对也能开始本地采集与复盘。多开时设备列表用MuMu窗口名区分；配对凭据只保存在本机数据目录，可在Mac撤销。
 
 默认保存策略：BP保留最新末帧，并按局部变化限量留候选（至少间隔10秒，每段最多6张）；对决/结果/历史各保留识别段内最高页面分候选，未保证它最清晰；战斗连续确认后每段首张，不再每分钟累计。范围外/unknown不存正式PNG，低清诊断每30秒最多一张、总预算64MiB。正常局3–5张是核心目标，额外BP候选与页面反复切换可能增图，当前尚未按完整局验证数量。history目前每段只留一张，尚不能保证滚动历史列表全覆盖。
 
@@ -41,9 +45,24 @@ python start_collector.py --report 会话UUID 本地复盘.zip
 python start_collector.py --export 会话UUID Mac采集包.zip
 ```
 
-CLI导出/同步前关闭GUI，同一数据目录只允许一个客户端。新版实现目前在功能工作树，尚未推送；下载远端旧提交或旧EXE不会得到这些功能。以随后明确交付的源码包/提交和构建产物为准，不以分支名代替版本核验。
+CLI导出/同步前关闭GUI，同一数据目录只允许一个客户端。本次PR测试分支为 `feat/windows-local-replay`，已整合main的六位配对及Mac启动恢复；测试前正常停止并关闭旧采集器。已有源码改动先提交或另存，再在PowerShell的项目目录执行：
 
-现有 `Build Windows collector` 已加入关键帧与本地复盘测试，Windows PyInstaller会将新模块打入 `WangchuanCollector.exe`，无需安装Python/Node；本轮未生成或验证新EXE。整包发布前先跑2–3个新会话8–12局，以及2–3小时Windows MuMu长跑，覆盖正常胜负、退出、中断、角色切换、停止重启、离线、空间及升级。提交/CI和用户实测后再确认具体PR合并。
+```powershell
+git status --short
+git fetch origin
+git switch feat/windows-local-replay
+git pull --ff-only origin feat/windows-local-replay
+git log -1 --oneline
+.\start-collector-windows.cmd
+```
+
+首次切分支时Git会从同名origin分支建立本地跟踪分支；核对提交与PR最新head一致。默认新目录为WangchuanWorkbench，不复制旧数据库或旧配对配置。先保持Mac离线跑5–10分钟短测：发现设备、开始采集、进入BP/对决/战斗、打开本地复盘、停止后检查末帧和报告更新，再关闭重开确认报告仍在。
+
+结算和历史目前没有可靠内置模板。在对应实际画面用“页面模板→结算页/历史页→用当前画面校准”，校准后再停留数秒供采集。导出的报告ZIP解压后，离线打开report.html，检查图片、report.md、report.json、analysis-context.json和manifest.json。未知人物/阵容/胜负是当前限制，不算本轮OCR失败；结果页截图是否保存、候选边界是否串局、未识别页面是否大量产生PNG需要记录反馈。
+
+`Build Windows collector` 支持本PR触发构建，加入关键帧与本地复盘测试；成功后可下载本次run的 `WangchuanCollector-windows-x64` Artifact，解压双击EXE，无需安装Python/Node。核对包内build-info.json的source_commit与本PR最新head一致；源码同步不依赖等到EXE产出。工作流存在或本地测试通过，不等于Windows构建已成功，以Actions实际结果为准。
+
+短测通过后，再跑2–3个新会话8–12局及2–3小时MuMu长跑，反馈页面覆盖、实际图片数/字节、候选串局、停止重启、Mac离线/恢复和导出情况；当前不保证自动区分BP退出或完整逐手。测试完成、审查CI后，再明确确认本PR是否合并。
 
 知识库与推理接口位于 `wangchuan_replay.analysis`：输入绑定报告/知识/卡池修订，仅已审且版本一致的知识可进入上下文。默认不配置模型、不联网。分析只保存派生附件，引用错误/过期快照会拒绝；新报告修订使旧分析不再作为当前结果。在线提供方和模型配置界面仍待接入。
 

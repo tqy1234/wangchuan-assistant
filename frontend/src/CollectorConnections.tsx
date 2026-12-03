@@ -65,7 +65,7 @@ export default function CollectorConnections() {
       <div className="collector-method"><h3>配对后自动回传</h3>
         <label>采集器名称<input maxLength={100} value={name} onChange={event => setName(event.target.value)} /></label>
         <button type="button" disabled={!!busy || !name.trim() || !listener?.running} onClick={() => void createPairing()}>{busy === 'pair' ? '正在生成…' : '生成一次性配对码'}</button>
-        {pairing && <div className="collector-pairing"><label>在 Windows 采集器中输入<input readOnly value={pairing.code} onFocus={event => event.target.select()} /></label><p>有效至 {new Date(pairing.expires_at).toLocaleTimeString('zh-CN')}，使用一次后失效。只交给你自己的采集器。</p><button type="button" onClick={() => setPairing(null)}>隐藏配对码</button></div>}
+        {pairing && <div className="collector-pairing"><label>在 Windows 采集器中输入的六位配对码<input readOnly inputMode="numeric" maxLength={6} value={pairing.code} onFocus={event => event.target.select()} /></label><p>有效至 {new Date(pairing.expires_at).toLocaleTimeString('zh-CN')}（5 分钟内），使用一次后失效。输错 5 次会被暂时拒绝。只交给你自己的采集器。</p><button type="button" onClick={() => setPairing(null)}>隐藏配对码</button></div>}
         <p className="field-hint">Windows 端不需要完整主站或百科图库。主站网页继续只在本机打开。</p>
       </div>
       <div className="collector-method"><h3>导入离线采集包</h3>

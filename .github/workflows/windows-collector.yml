@@ -1,6 +1,9 @@
 name: Build Windows collector
 on:
   workflow_dispatch:
+  pull_request:
+    branches:
+      - main
   push:
     branches:
       - main
@@ -29,6 +32,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path collector-release | Out-Null
           Copy-Item dist/WangchuanCollector.exe collector-release/
           Copy-Item README.md collector-release/
+          @{ source_commit = '${{ github.event.pull_request.head.sha || github.sha }}'; build_commit = $env:GITHUB_SHA; source_branch = $env:GITHUB_HEAD_REF; preview = $true; known_limitations = @('page candidates only', 'no Chinese OCR or automatic outcome', 'match boundaries require review') } | ConvertTo-Json | Set-Content -Encoding utf8 collector-release/build-info.json
           Compress-Archive -Path collector-release/* -DestinationPath WangchuanCollector-windows-x64.zip
           Get-FileHash WangchuanCollector-windows-x64.zip -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  WangchuanCollector-windows-x64.zip" } | Set-Content SHA256SUMS.txt
       - uses: actions/upload-artifact@v4

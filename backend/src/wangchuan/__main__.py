@@ -7,6 +7,7 @@ from pathlib import Path
 from .catalog import prepare_bundle
 from .config import PROJECT_ROOT, Settings
 from .database import Database
+from .startup_checks import preflight
 
 
 def main() -> None:
@@ -43,6 +44,11 @@ def main() -> None:
                 parser.error('接收端口须为1—65535，且不能占用主站8765')
             os.environ['WANGCHUAN_RECEIVER_HOST'] = args.receiver_host
             os.environ['WANGCHUAN_RECEIVER_PORT'] = str(args.receiver_port)
+        settings = Settings()
+        try:
+            preflight(PROJECT_ROOT, settings.receiver_host, settings.receiver_port)
+        except ValueError as exc:
+            parser.exit(1, str(exc) + '\n')
         import uvicorn
         uvicorn.run("wangchuan.app:app", host="127.0.0.1", port=8765, workers=1, reload=args.reload)
 

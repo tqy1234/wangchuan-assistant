@@ -9,6 +9,8 @@ import secrets
 import stat
 import struct
 import tempfile
+import threading
+import time
 import zipfile
 import zlib
 from datetime import datetime, timedelta, timezone
@@ -44,6 +46,15 @@ def _hash(value: str) -> str:
     return hashlib.sha256(value.encode('utf-8')).hexdigest()
 
 
+# Pairing codes are 6 digits (~20 bits). Short validity plus per-source throttling keeps
+# online guessing infeasible on the LAN; the long-lived device token is what is being protected.
+PAIRING_MINUTES = 5
+PAIRING_MAX_FAILURES = 5
+PAIRING_BLOCK_SECONDS = 15 * 60
+MAX_PENDING_PAIRINGS = 10
+MAX_PAIRING_SOURCES = 1024
+
+
 def _local_id(kind, *parts):
     return str(uuid5(NAMESPACE_URL, 'wangchuan/collector/' + kind + '/' + '/'.join(parts)))
 
@@ -76,6 +87,8 @@ class CollectorReceiver:
         if not profile_path.is_relative_to(self.root):
             raise WorkflowProblem('页面模板路径越出数据目录', 409)
         self.profiles = PageProfiles(settings.data_dir)
+        self._pairing_lock = threading.Lock()
+        self._pairing_failures: dict[str, tuple[int, float]] = {}
 
     def safe_directory(self, relative: str) -> Path:
         """Only internally generated paths enter here; reject escaping symlinks too."""
@@ -122,11 +135,18 @@ class CollectorReceiver:
     def create_pairing(self, name='采集器') -> dict:
         if not isinstance(name, str) or not name.strip() or len(name) > 100:
             raise WorkflowProblem('采集器名称无效')
-        code = secrets.token_urlsafe(12)
-        expires = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
+        expires = (datetime.now(timezone.utc) + timedelta(minutes=PAIRING_MINUTES)).isoformat()
         with self.db.write() as session:
             session.execute(delete(CollectorPairing).where(CollectorPairing.expires_at <= now()))
-            session.add(CollectorPairing(code_hash=_hash(code), name=name.strip(), expires_at=expires))
+            if session.scalar(select(func.count()).select_from(CollectorPairing)) >= MAX_PENDING_PAIRINGS:
+                raise WorkflowProblem('未使用的配对码过多，请等现有码过期后再生成', 429)
+            for _ in range(20):
+                code = f'{secrets.randbelow(1_000_000):06d}'
+                if session.get(CollectorPairing, _hash(code)) is None:
+                    session.add(CollectorPairing(code_hash=_hash(code), name=name.strip(), expires_at=expires))
+                    break
+            else:
+                raise WorkflowProblem('配对码暂时无法生成，请重试', 503)
         return {'code': code, 'expires_at': expires}
 
     def list_devices(self) -> list:
@@ -148,22 +168,40 @@ class CollectorReceiver:
             row.revoked_at = row.revoked_at or now()
             return self._device(row)
 
-    def pair(self, code, collector_id, name) -> dict:
+    def pair(self, code, collector_id, name, *, source=None) -> dict:
         body = _validate(PairRequest, dict(code=code, collector_id=collector_id, name=name))
-        token = secrets.token_urlsafe(32)
-        with self.db.write() as session:
-            pairing = session.get(CollectorPairing, _hash(body.code))
-            if pairing is None or datetime.fromisoformat(pairing.expires_at) <= datetime.now(timezone.utc):
-                raise WorkflowProblem('配对码无效、已使用或已过期', 403)
-            device = session.get(CollectorDevice, body.collector_id)
-            if device is None:
-                device = CollectorDevice(id=body.collector_id, name=body.name,
-                                         token_hash=_hash(token), created_at=now())
-                session.add(device)
-            else:
-                device.name, device.token_hash, device.revoked_at = body.name, _hash(token), None
-            session.delete(pairing)
-        return {'collector_id': body.collector_id, 'token': token}
+        # A 6-digit code carries only ~20 bits, so guessing must be rate-limited per source.
+        # State is in-process: a restart clears it, which is acceptable for a LAN pairing flow.
+        key = source or 'unknown'
+        with self._pairing_lock:
+            current = time.monotonic()
+            self._pairing_failures = {ip: state for ip, state in self._pairing_failures.items()
+                                      if state[1] > current}
+            failures, _ = self._pairing_failures.get(key, (0, 0.0))
+            if failures >= PAIRING_MAX_FAILURES:
+                raise WorkflowProblem('配对尝试过于频繁，请稍后再试', 429)
+            if key not in self._pairing_failures and len(self._pairing_failures) >= MAX_PAIRING_SOURCES:
+                raise WorkflowProblem('配对请求过多，请稍后再试', 429)
+            token = secrets.token_urlsafe(32)
+            try:
+                with self.db.write() as session:
+                    pairing = session.get(CollectorPairing, _hash(body.code))
+                    if pairing is None or datetime.fromisoformat(pairing.expires_at) <= datetime.now(timezone.utc):
+                        raise WorkflowProblem('配对码无效、已使用或已过期', 403)
+                    device = session.get(CollectorDevice, body.collector_id)
+                    if device is None:
+                        device = CollectorDevice(id=body.collector_id, name=body.name,
+                                                 token_hash=_hash(token), created_at=now())
+                        session.add(device)
+                    else:
+                        device.name, device.token_hash, device.revoked_at = body.name, _hash(token), None
+                    session.delete(pairing)
+            except WorkflowProblem as exc:
+                if exc.status == 403:
+                    self._pairing_failures[key] = (failures + 1, current + PAIRING_BLOCK_SECONDS)
+                raise
+            self._pairing_failures.pop(key, None)
+            return {'collector_id': body.collector_id, 'token': token}
 
     def _authenticate(self, session, token, collector_id=None):
         if not isinstance(token, str) or not 20 <= len(token) <= 256:
