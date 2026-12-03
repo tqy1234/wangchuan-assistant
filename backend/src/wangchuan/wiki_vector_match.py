@@ -83,7 +83,9 @@ class WikiMatcher:
                 "query_coverage": round(coverage, 6), "geometry_supported": bool(supported),
                 "geometry_score": round(score, 6), "quad": quad}
 
-    def match(self, image: Image.Image) -> dict:
+    def match(self, image: Image.Image, *, candidate_count: int = 3) -> dict:
+        if not 1 <= candidate_count <= 10:
+            raise ValueError("candidate_count must be between 1 and 10")
         query = extract_features(image.convert("RGB"), config=self.index["metadata"]["config"])
         if not len(query["descriptors"]) or not np.linalg.norm(query["global_vector"]):
             return {"candidates": [], "global_candidates": [], "decision": "unknown", "query_keypoints": 0}
@@ -110,7 +112,7 @@ class WikiMatcher:
                                "retrieval_votes": int(votes[index]), "global_score": round(float(global_scores[index]), 6)})
         candidates.sort(key=lambda row: (not row["geometry_supported"], -row["geometry_score"],
                                         -row["inliers"], -row["good_matches"], -row["retrieval_votes"], -row["global_score"], row["asset_id"]))
-        selected = distinct_characters(candidates)
+        selected = distinct_characters(candidates, candidate_count)
         supported = bool(selected and selected[0]["geometry_supported"])
         return {"candidates": selected, "global_candidates": global_candidates,
                 "decision": "geometry_supported_candidate" if supported else "unknown",

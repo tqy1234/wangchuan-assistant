@@ -11,10 +11,10 @@ from .pages import LABELS, PageProblem
 from .transport import HttpTransport
 
 
-def run_gui(store, adb, recorder, sync, config):
+def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=None, keyframes=False):
     root = tk.Tk()
-    root.title("忘川 · MuMu 独立采集器")
-    root.geometry("750x710")
+    root.title("忘川 · MuMu 独立采集器" + ("（关键帧＋本地复盘）" if keyframes else ""))
+    root.geometry("750x710" if not replay else "750x800")
     root.minsize(650, 680)
     root.option_add("*Font", "{Microsoft YaHei UI} 10")
     frame = ttk.Frame(root, padding=20)
@@ -67,6 +67,8 @@ def run_gui(store, adb, recorder, sync, config):
         index = device_box.current()
         if 0 <= index < len(devices):
             recorder.start(devices[index]["id"])
+            if replay:
+                replay.start()
         else:
             notice.set("请先发现并选择一台在线 MuMu。")
 
@@ -77,9 +79,13 @@ def run_gui(store, adb, recorder, sync, config):
         row=3, column=0, columnspan=3, sticky="w", pady=(0, 8))
     limits = ttk.Frame(frame)
     limits.grid(row=4, column=0, columnspan=3, sticky="w", pady=(0, 8))
-    ttk.Label(limits, text="每 2 秒观察 · 变化帧至少间隔 6 秒 · 静止画面每 30 秒保留 · 战斗／大厅／好友页约每分钟 1 张\n"
-                           "每次会话最多 4 小时；本地 PNG 总量上限 4 GiB。未确认的截图任何情况下都不会删除。",
-              wraplength=680).pack(anchor="w")
+    limit_text = ("关键帧模式：仅 BP／对决／战斗／结果／历史页保留正式 PNG，其余画面只留低清诊断（≤64 MiB）。\n"
+                  "BP 保留末帧与有限变化候选（不是锁定确认）；每段对决／结果保留一张候选；战斗每段首张。\n"
+                  "容量满即停止，不回收已同步截图；本地报告会固定引用的截图。"
+                  if keyframes else
+                  "每 2 秒观察 · 变化帧至少间隔 6 秒 · 静止画面每 30 秒保留 · 战斗／大厅／好友页约每分钟 1 张\n"
+                  "每次会话最多 4 小时；本地 PNG 总量上限 4 GiB。未确认的截图任何情况下都不会删除。")
+    ttk.Label(limits, text=limit_text, wraplength=680).pack(anchor="w")
 
     def retention():
         # One-row write on a click; done here so the box can never disagree with the store.
@@ -92,11 +98,20 @@ def run_gui(store, adb, recorder, sync, config):
             notice.set("空间不足时将先清理 Mac 已确认的截图；清理过的会话不能再导出 ZIP。" if release.get()
                        else "已关闭自动清理：本机截图全部保留，空间达到上限时直接停止采集。")
 
-    ttk.Checkbutton(limits, variable=release, command=retention,
-                    text="空间不足时自动清理 Mac 已确认的截图（清理过的会话不能再导出 ZIP；关闭则达到上限即停止）"
-                    ).pack(anchor="w", pady=(4, 0))
+    if not keyframes:
+        ttk.Checkbutton(limits, variable=release, command=retention,
+                        text="空间不足时自动清理 Mac 已确认的截图（清理过的会话不能再导出 ZIP；关闭则达到上限即停止）"
+                        ).pack(anchor="w", pady=(4, 0))
+    else:
+        ttk.Label(limits, text="关键帧模式不提供自动清理：本地复盘引用的截图全部保留，直到手动归档。",
+                  foreground="#986115").pack(anchor="w", pady=(4, 0))
+
+    replay_panel = None
+    if replay:
+        from .replay_gui import ReplayPanel
+        replay_panel = ReplayPanel(frame, 5, replay, replay_server, job, messages)
     templates = ttk.Frame(frame)
-    templates.grid(row=5, column=0, columnspan=3, sticky="w")
+    templates.grid(row=6, column=0, columnspan=3, sticky="w")
     ttk.Label(templates, text="页面模板").pack(side="left")
     page_box = ttk.Combobox(templates, state="readonly", width=8, values=[LABELS[p] for p in pages])
     page_box.current(0)
@@ -142,12 +157,12 @@ def run_gui(store, adb, recorder, sync, config):
     ttk.Button(templates, text="用 PNG 文件校准…", command=calibrate_file).pack(side="left", padx=8)
     ttk.Button(templates, text="清除", command=clear_template).pack(side="left")
     ttk.Label(frame, textvariable=template_status, wraplength=680).grid(
-        row=6, column=0, columnspan=3, sticky="w", pady=(6, 8))
-    ttk.Separator(frame).grid(row=7, column=0, columnspan=3, sticky="ew", pady=8)
-    ttk.Label(frame, text="Mac 接收地址").grid(row=8, column=0, sticky="w")
-    ttk.Entry(frame, textvariable=server).grid(row=8, column=1, columnspan=2, sticky="ew", padx=(10, 0), pady=5)
-    ttk.Label(frame, text="六位配对码").grid(row=9, column=0, sticky="w")
-    ttk.Entry(frame, textvariable=code, width=8).grid(row=9, column=1, sticky="w", padx=10, pady=5)
+        row=7, column=0, columnspan=3, sticky="w", pady=(6, 8))
+    ttk.Separator(frame).grid(row=8, column=0, columnspan=3, sticky="ew", pady=8)
+    ttk.Label(frame, text="Mac 接收地址").grid(row=9, column=0, sticky="w")
+    ttk.Entry(frame, textvariable=server).grid(row=9, column=1, columnspan=2, sticky="ew", padx=(10, 0), pady=5)
+    ttk.Label(frame, text="六位配对码").grid(row=10, column=0, sticky="w")
+    ttk.Entry(frame, textvariable=code, width=8).grid(row=10, column=1, sticky="w", padx=10, pady=5)
 
     def pair():
         address, pairing_code = server.get(), code.get()
@@ -160,15 +175,15 @@ def run_gui(store, adb, recorder, sync, config):
             messages.put(("notice", "配对成功，后台同步已开启。"))
         job("pair", work)
 
-    ttk.Button(frame, text="配对", command=pair).grid(row=9, column=2)
+    ttk.Button(frame, text="配对", command=pair).grid(row=10, column=2)
     ttk.Label(frame, text="仅使用你信任的局域网或私有组网地址。断网时继续采集，恢复连接后自动重试。",
-              wraplength=680).grid(row=10, column=0, columnspan=3, sticky="w", pady=8)
-    ttk.Label(frame, textvariable=sync_status, wraplength=680).grid(row=11, column=0, columnspan=3, sticky="w")
-    ttk.Button(frame, text="立即重试同步", command=sync.wake.set).grid(row=12, column=0, columnspan=3, sticky="w", pady=8)
-    ttk.Separator(frame).grid(row=13, column=0, columnspan=3, sticky="ew", pady=8)
-    ttk.Label(frame, text="离线会话").grid(row=14, column=0, sticky="w")
+              wraplength=680).grid(row=11, column=0, columnspan=3, sticky="w", pady=8)
+    ttk.Label(frame, textvariable=sync_status, wraplength=680).grid(row=12, column=0, columnspan=3, sticky="w")
+    ttk.Button(frame, text="立即重试同步", command=sync.wake.set).grid(row=13, column=0, columnspan=3, sticky="w", pady=8)
+    ttk.Separator(frame).grid(row=14, column=0, columnspan=3, sticky="ew", pady=8)
+    ttk.Label(frame, text="离线会话").grid(row=15, column=0, sticky="w")
     session_box = ttk.Combobox(frame, state="readonly")
-    session_box.grid(row=14, column=1, sticky="ew", padx=10)
+    session_box.grid(row=15, column=1, sticky="ew", padx=10)
 
     def export():
         index = session_box.current()
@@ -189,16 +204,21 @@ def run_gui(store, adb, recorder, sync, config):
                               if session["state"] == "interrupted" else "离线 ZIP 已导出。"))
             job("export", work)
 
-    ttk.Button(frame, text="导出 ZIP", command=export).grid(row=14, column=2)
+    ttk.Button(frame, text="导出 ZIP", command=export).grid(row=15, column=2)
     ttk.Label(frame, text="“中断”表示未明确结束；导出结束时间采用最后已保存观察，不代表完整会话。",
-              wraplength=680).grid(row=15, column=0, columnspan=3, sticky="w", pady=8)
+              wraplength=680).grid(row=16, column=0, columnspan=3, sticky="w", pady=8)
     ttk.Label(frame, textvariable=notice, wraplength=680, foreground="#245979").grid(
-        row=16, column=0, columnspan=3, sticky="w", pady=8)
+        row=17, column=0, columnspan=3, sticky="w", pady=8)
 
     def monitor():
         while not closing.is_set():
             try:
                 messages.put(("status", store.pending_count(), store.sessions()))
+                if replay:
+                    summaries = [{"session_id": r["session_id"], "started_at": r["started_at"],
+                                  "matches": len(r["records"]), "revision": r["revision"]}
+                                 for r in replay.replay.list_reports()]
+                    messages.put(("replay-status", summaries, replay.last_error))
             except Exception:
                 messages.put(("notice", "读取本地状态失败；请保留数据目录。"))
             closing.wait(1)
@@ -228,6 +248,8 @@ def run_gui(store, adb, recorder, sync, config):
                 jobs.pop(message[1], None)
             elif message[0] == "notice":
                 notice.set(message[1])
+            elif message[0] == "replay-status" and replay_panel:
+                replay_panel.update(message[1], message[2])
             elif message[0] == "devices":
                 devices = message[1]
                 device_box["values"] = [d["label"] for d in devices]
@@ -252,15 +274,21 @@ def run_gui(store, adb, recorder, sync, config):
         template_status.set(recorder.pages.message or "　".join(
             f"{LABELS[p]}：{'已校准' if p in ready else ('默认16:9' if p in active else '未启用')}" for p in pages)
             + "\n非 16:9 分辨率请在对应画面重新校准；战斗页在底部行动条可见、无技能特写时校准。"
-              "每次观察另存一张本机低清时间线图供核对。")
+              + ("关键帧模式诊断图降频保存，上限64 MiB；结算/历史需本机校准。" if keyframes else
+                 "每次观察另存一张本机低清时间线图供核对。"))
+        if closing.is_set() and not recorder.active and not jobs and replay:
+            replay.stop()  # Capture has already promoted its final held frame.
         start_button.configure(state="disabled" if recorder.active or closing.is_set() else "normal")
         if closing.is_set() and not recorder.active and not jobs and not monitor_thread.is_alive() and (
-                sync.thread is None or not sync.thread.is_alive()):
+                sync.thread is None or not sync.thread.is_alive()) and (
+                replay is None or replay.thread is None or not replay.thread.is_alive()):
             root.destroy()
             return
         root.after(150, poll)
 
     sync.start()
+    if replay:
+        replay.start()
     root.after(100, poll)
     try:
         root.mainloop()
@@ -268,7 +296,11 @@ def run_gui(store, adb, recorder, sync, config):
         recorder.stop()
         sync.stop()
         closing.set()
-        # Also protect against exceptional Tk shutdown: do not close SQLite under a worker.
+        # Capture/export drain before the last report refresh and database shutdown.
         for thread in (recorder.thread, sync.thread, monitor_thread, *jobs.values()):
             if thread and thread.is_alive():
                 thread.join()
+        if replay:
+            replay.stop()
+            if replay.thread:
+                replay.thread.join()

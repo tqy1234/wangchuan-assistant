@@ -1,6 +1,9 @@
 name: Build Windows collector
 on:
   workflow_dispatch:
+  pull_request:
+    branches:
+      - main
   push:
     branches:
       - main
@@ -19,6 +22,8 @@ jobs:
       - run: python -m pip install --break-system-packages --require-hashes -r collector/requirements.lock
       - run: python -m pip install --break-system-packages pyinstaller==6.16.0
       - run: python -I tools/test_collector.py
+      - run: python -I tools/test_keyframe_recorder.py
+      - run: python -I tools/test_local_replay.py
       - run: python -I tools/test_page_anchors.py
       - run: python -I tools/test_windows_launchers.py
       - run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name WangchuanCollector --paths backend/src tools/run_collector.py
@@ -27,6 +32,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path collector-release | Out-Null
           Copy-Item dist/WangchuanCollector.exe collector-release/
           Copy-Item README.md collector-release/
+          @{ source_commit = '${{ github.event.pull_request.head.sha || github.sha }}'; build_commit = $env:GITHUB_SHA; source_branch = $env:GITHUB_HEAD_REF; preview = $true; known_limitations = @('page candidates only', 'no Chinese OCR or automatic outcome', 'match boundaries require review') } | ConvertTo-Json | Set-Content -Encoding utf8 collector-release/build-info.json
           Compress-Archive -Path collector-release/* -DestinationPath WangchuanCollector-windows-x64.zip
           Get-FileHash WangchuanCollector-windows-x64.zip -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  WangchuanCollector-windows-x64.zip" } | Set-Content SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
@@ -49,4 +55,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
-        run: gh release create "$RELEASE_TAG" WangchuanCollector-windows-x64.zip SHA256SUMS.txt --title "$RELEASE_TAG" --notes "Windows x64 standalone collector. See repository README for Mac pairing and offline import. MuMu ADB is required; Python and Node are not required by the EXE."
+        run: gh release create "$RELEASE_TAG" WangchuanCollector-windows-x64.zip SHA256SUMS.txt --title "$RELEASE_TAG" --notes "Windows x64 keyframe capture and local candidate replay preview. Mac is optional. Chinese OCR, verified lineups and automatic outcome extraction are not included yet. MuMu ADB is required; Python and Node are not required by the EXE. See README for calibration, report bundles and limitations."

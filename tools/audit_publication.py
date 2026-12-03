@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 FORBIDDEN_PARTS = {'samples', 'runtime-data', '.firecrawl', '.venv', '.node', 'node_modules', '__pycache__', '.claude'}
 ROOT_FILES = {'README.md', '.gitignore', '.python-version', 'start.py', 'start_collector.py', 'start-windows.cmd',
-              'start-capture-windows.cmd', 'start-collector-windows.cmd', 'restart-mac-service.command'}
+              'start-collector-windows.cmd', 'restart-mac-service.command'}
 FOLDERS = {'backend', 'frontend', 'collector', 'tools', 'docs', '.github'}
 PATTERNS = (
     rb'gh[pousr]_[A-Za-z0-9]{30,}', rb'github_pat_[A-Za-z0-9_]{30,}',
