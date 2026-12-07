@@ -331,7 +331,7 @@ class CollectorTests(unittest.TestCase):
             self.assertEqual(main(args + ["--export", session, str(self.root / "cli.zip")]), 0)
             with patch("wangchuan_collector.__main__.HttpTransport", return_value=FakeTransport()):
                 self.assertEqual(main(args + ["--sync-once"]), 0)
-            gui = SimpleNamespace(run_gui=lambda *args: None)
+            gui = SimpleNamespace(run_gui=lambda *args, **kwargs: None)
             with patch.dict(sys.modules, {"wangchuan_collector.gui": gui}):
                 self.assertEqual(main(args + ["--gui"]), 0)
         self.assertTrue((self.root / "cli.zip").exists())

@@ -7,34 +7,55 @@ from pathlib import Path
 from wangchuan.capture_adb import MuMuAdb
 
 from .capture import Recorder
+from .keyframes import KeyframeRecorder
+from .local_replay import LocalReplay
 from .pages import LABELS, PageProblem, Pages
-from .store import Store, default_data_dir, instance_lock
+from .replay_server import ReplayServer
+from .replay_store import ReplayStore
+from .store import Store, default_data_dir, default_workbench_dir, instance_lock
 from .transport import HttpTransport, SyncWorker
 
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="忘川 Windows MuMu 独立采集器")
     parser.add_argument("--data-dir", type=Path, default=None, help="独立队列和截图目录")
+    retention = parser.add_mutually_exclusive_group()
+    retention.add_argument("--keyframes", action="store_true", help="显式选择新版默认：关键帧＋本地复盘")
+    retention.add_argument("--legacy", action="store_true", help="使用旧变化帧策略（默认关闭本地复盘）")
+    parser.add_argument("--replay", action="store_true", help="也在旧策略下启用本地复盘；新版默认启用")
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--report", nargs=2, metavar=("SESSIONID", "OUTPUT"),
+                       help="导出某会话的报告证据ZIP包（HTML/Markdown/JSON及图片）")
     modes.add_argument("--gui", action="store_true", help="Tkinter 界面（默认）")
     modes.add_argument("--discover", action="store_true", help="仅发现本机 MuMu")
     modes.add_argument("--sync-once", action="store_true", help="使用已配对配置同步本地队列，失败留待重试")
     modes.add_argument("--export", nargs=2, metavar=("SESSIONID", "OUTPUT"), help="导出已停止或中断会话")
     modes.add_argument("--calibrate", nargs=2, metavar=("PAGE", "PNG"),
-                       help="用一张本机截图保存页面模板；PAGE 为 bp、battle、versus、lobby 或 friends")
+                       help="用本机截图校准 bp/battle/versus/result/history/lobby/friends 模板")
     args = parser.parse_args(argv)
     store = None
+    replay_store = None
+    replay_server = None
     try:
         adb = MuMuAdb()
         if args.discover:
             result = adb.discover()
             print(json.dumps(result, ensure_ascii=False))
             return 0 if any(d["state"] == "device" for d in result["devices"]) else 1
-        directory = (args.data_dir or default_data_dir()).expanduser().resolve()
+        default_directory = default_data_dir() if args.legacy else default_workbench_dir()
+        directory = (args.data_dir or default_directory).expanduser().resolve()
         with instance_lock(directory):
             store = Store(directory)
             try:
                 store.recover()
+                if args.report:
+                    replay_store = ReplayStore(directory / "replay.sqlite3")
+                    session_id, output = args.report
+                    replay = LocalReplay(store, replay_store, directory)
+                    replay.rebuild()
+                    replay.export(session_id, Path(output))
+                    print("本地复盘报告已导出；分析接口上下文同时写入 JSON。")
+                    return 0
                 if args.export:
                     session_id, output = args.export
                     session = next((s for s in store.sessions() if s["id"] == session_id), None)
@@ -61,9 +82,21 @@ def main(argv=None) -> int:
                     print(f"待传截图：{store.pending_count()}；{sync.last_error or '本次同步完成'}")
                     return 0 if ok else 1
                 from .gui import run_gui
-                run_gui(store, adb, Recorder(store, adb), sync, config)
+                keyframes = not args.legacy
+                recorder = (KeyframeRecorder if keyframes else Recorder)(store, adb)
+                replay = None
+                if keyframes or args.replay:
+                    replay_store = ReplayStore(directory / "replay.sqlite3")
+                    replay = LocalReplay(store, replay_store, directory)
+                    replay_server = ReplayServer(replay, directory)
+                run_gui(store, adb, recorder, sync, config, replay=replay, replay_server=replay_server,
+                        keyframes=keyframes)
                 return 0
             finally:
+                if replay_server:
+                    replay_server.stop()
+                if replay_store:
+                    replay_store.close()
                 store.close()
     except KeyboardInterrupt:
         print("操作已停止；未确认的数据保留。")

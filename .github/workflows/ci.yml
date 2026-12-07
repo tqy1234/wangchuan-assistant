@@ -17,8 +17,13 @@ jobs:
       - run: python -m pytest backend/tests -q
       - run: python -I tools/test_base_database.py
       - run: python -I tools/test_collector.py
+      - run: python -I tools/test_keyframe_recorder.py
+      - run: python -I tools/test_local_replay.py
       - run: python -I tools/test_page_anchors.py
       - run: python -I tools/test_project_environment.py
+      - run: python -I tools/test_materialize_match_records.py
+      - name: Native workbench UI interactions
+        run: xvfb-run -a python -I tools/test_collector_gui.py
       - run: python -I tools/audit_publication.py
       - uses: actions/setup-node@v4
         with:
@@ -30,7 +35,12 @@ jobs:
       - run: npm run build
         working-directory: frontend
       - run: node tools/test_grading_state.cjs
+      - run: node tools/test_match_grading.cjs
       - run: node tools/test_analyze_grading_results.cjs
+      - run: node tools/test_capture_review_state.cjs
+      - run: node tools/test_capture_review_v2.cjs
+      - run: node tools/test_capture_review_v4.cjs
+      - run: node tools/test_capture_review_v5.cjs
   collector-windows:
     runs-on: windows-latest
     steps:
@@ -40,6 +50,9 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install --break-system-packages --require-hashes -r collector/requirements.lock
       - run: python -I tools/test_collector.py
+      - run: python -I tools/test_keyframe_recorder.py
+      - run: python -I tools/test_local_replay.py
       - run: python -I tools/test_page_anchors.py
       - run: python -I tools/test_windows_launchers.py
+      - run: python -I tools/test_collector_gui.py
       - run: python -I tools/test_project_environment.py

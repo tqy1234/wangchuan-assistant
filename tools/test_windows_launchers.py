@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-LAUNCHERS = ('start-windows.cmd', 'start-capture-windows.cmd', 'start-collector-windows.cmd')
+LAUNCHERS = ('start-windows.cmd', 'start-collector-windows.cmd')
 PROBE = '''import json, sys
 print('WANGCHUAN_START_PROBE=' + json.dumps({
     'version': list(sys.version_info[:2]), 'args': sys.argv[1:], 'executable': sys.executable}))
@@ -66,8 +66,6 @@ class WindowsLauncherTests(unittest.TestCase):
         self.assertEqual(len(records), 1, result.stdout + result.stderr)
         self.assertEqual(records[0]['version'], list(version))
         expected = ['--probe', 'argument with spaces']
-        if launcher == 'start-capture-windows.cmd':
-            expected.insert(0, '--no-build')
         self.assertEqual(records[0]['args'], expected)
         if executable:
             self.assertEqual(Path(records[0]['executable']).resolve(), executable.resolve())
