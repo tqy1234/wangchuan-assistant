@@ -76,9 +76,9 @@ API／页面适配器调用应用用例，业务状态与文件处理保持分�
 | `wangchuan_replay.analysis` | 知识检索/推理Provider协议、审核与版本过滤、报告/知识/卡池快照绑定、引用检查；默认无提供方、不联网，分析不改事实 |
 | `wangchuan_collector.keyframes` | 复用原Recorder生命周期与Store：正式页面白名单、BP末帧和有限变化、战斗首张、低清诊断上限；新入口默认选择，旧Recorder供--legacy |
 | `wangchuan_collector.replay_store` / `local_replay` | 独立replay.sqlite3持久化候选局、报告修订和分析附件；每约2秒从可靠队列投影，停止后末帧刷新；不迁移Mac库或冒充人审Match |
-| `replay_server` / `replay_gui` / `replay_export` | 随机能力URL的回环只读报告、Tk控件、原子便携证据ZIP；候选分段规则不写在GUI或CLI里 |
+| `replay_server` / `gui_layout` / `replay_gui` / `replay_export` | 随机能力URL的回环只读报告、Tk控件、原子便携证据ZIP；候选分段规则不写在GUI或CLI里 |
 
-窗口/UI只提交动作及显示后台摘要。队列和报告库分别有锁，报告只在输入或规则版本变化时增加修订，重复刷新幂等。新默认目录是WangchuanWorkbench，旧--legacy仍用WangchuanCollector，防旧EXE忽略新增保留标记后清理报告图片；不自动搬迁或清理旧数据。显式选择旧数据目录后，报告使用queue.sqlite3中的持久会话保留标记，Mac ACK不解除该保留。report_revisions记录来源指纹，analysis_results按上下文哈希保存，当前报告不返回旧修订分析。
+原生界面拆为gui_layout（五页布局/字体/样式）、gui（后台任务与事件分发）、replay_gui（会话表及报告选择）。五页为采集、本地复盘、回传分析、页面校准、设置与空间；顶部统一停止，长页面滚动，不再把所有控件堆在单页。报告包和采集包按钮分别说明用途，前者不能自动导入Mac主库。窗口/UI只提交动作及显示后台摘要。队列和报告库分别有锁，报告只在输入或规则版本变化时增加修订，重复刷新幂等。新默认目录是WangchuanWorkbench，旧--legacy仍用WangchuanCollector，防旧EXE忽略新增保留标记后清理报告图片；不自动搬迁或清理旧数据。显式选择旧数据目录后，报告使用queue.sqlite3中的持久会话保留标记，Mac ACK不解除该保留。report_revisions记录来源指纹，analysis_results按上下文哈希保存，当前报告不返回旧修订分析。
 
 `tools`保留四类实际入口：启动环境/发布审计，百科与页面离线评估，区域/逐局/采集判卷及格式兼容，数据导入/导出和可复用测试。旧首次发布包装器、旧同机采集别名和旧BP实验包装器本轮删除，并同步README、审计白名单和启动器测试。v3/v4/v5审核脚本仍串联承担迁移和人工来源语义，三套判卷生成器对应不同输入格式，暂不为文件数少而删除。新的Windows运行时不导入tools，不依赖Swift/Node/百科SIFT才能浏览报告；旧离线视觉工具暂不整体搬进运行包。
 
