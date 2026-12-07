@@ -60,7 +60,7 @@ git log -1 --oneline
 
 结算和历史目前没有可靠内置模板。在对应实际画面用“页面模板→结算页/历史页→用当前画面校准”，校准后再停留数秒供采集。导出的报告ZIP解压后，离线打开report.html，检查图片、report.md、report.json、analysis-context.json和manifest.json。未知人物/阵容/胜负是当前限制，不算本轮OCR失败；结果页截图是否保存、候选边界是否串局、未识别页面是否大量产生PNG需要记录反馈。
 
-`Build Windows collector` 支持本PR触发构建，加入关键帧与本地复盘测试；成功后可下载本次run的 `WangchuanCollector-windows-x64` Artifact，解压双击EXE，无需安装Python/Node。核对包内build-info.json的source_commit与本PR最新head一致；源码同步不依赖等到EXE产出。工作流存在或本地测试通过，不等于Windows构建已成功，以Actions实际结果为准。
+`Build Windows collector` 支持本PR触发构建，加入关键帧与本地复盘测试；成功后下载本次run的 `WangchuanCollector-windows-x64` Artifact，解压一次即可双击EXE，无需安装Python/Node。包内含“开始使用.txt”“测试反馈模板.txt”、build-info.json和逐文件SHA256SUMS.txt。GitHub下载Artifact可能需要登录，下载后可将ZIP直接转交测试者，对方不需要配置GitHub或源码环境。核对包内build-info.json的source_commit与本PR最新head一致；源码同步不依赖等到EXE产出。工作流存在或本地测试通过，不等于Windows构建已成功，以Actions实际结果为准。
 
 短测通过后，再跑2–3个新会话8–12局及2–3小时MuMu长跑，反馈页面覆盖、实际图片数/字节、候选串局、停止重启、Mac离线/恢复和导出情况；当前不保证自动区分BP退出或完整逐手。测试完成、审查CI后，再明确确认本PR是否合并。
 
