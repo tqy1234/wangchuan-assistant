@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
 from wangchuan.capture_adb import MuMuAdb
@@ -14,6 +15,16 @@ from .replay_server import ReplayServer
 from .replay_store import ReplayStore
 from .store import Store, default_data_dir, default_workbench_dir, instance_lock
 from .transport import HttpTransport, SyncWorker
+
+
+def _console(text):
+    """Keep diagnostics usable with English Windows pipes or a windowed EXE."""
+    if sys.stdout is None:
+        return
+    try:
+        print(text)
+    except UnicodeEncodeError:
+        print(text.encode('ascii', errors='backslashreplace').decode('ascii'))
 
 
 def main(argv=None) -> int:
@@ -41,7 +52,7 @@ def main(argv=None) -> int:
         adb = MuMuAdb()
         if args.discover:
             result = adb.discover()
-            print(json.dumps(result, ensure_ascii=False))
+            _console(json.dumps(result, ensure_ascii=False))
             return 0 if any(d["state"] == "device" for d in result["devices"]) else 1
         default_directory = default_data_dir() if args.legacy else default_workbench_dir()
         directory = (args.data_dir or default_directory).expanduser().resolve()
@@ -55,13 +66,13 @@ def main(argv=None) -> int:
                     replay = LocalReplay(store, replay_store, directory)
                     replay.rebuild()
                     replay.export(session_id, Path(output))
-                    print("本地复盘报告已导出；分析接口上下文同时写入 JSON。")
+                    _console("本地复盘报告已导出；分析接口上下文同时写入 JSON。")
                     return 0
                 if args.export:
                     session_id, output = args.export
                     session = next((s for s in store.sessions() if s["id"] == session_id), None)
                     store.export(session_id, Path(output))
-                    print("离线 ZIP 已导出；此会话为中断素材，结束时间为最后已保存观察。"
+                    _console("离线 ZIP 已导出；此会话为中断素材，结束时间为最后已保存观察。"
                           if session and session["state"] == "interrupted" else "离线 ZIP 已导出。")
                     return 0
                 if args.calibrate:
@@ -71,16 +82,16 @@ def main(argv=None) -> int:
                     try:
                         Pages(directory).calibrate(raw, page)
                     except PageProblem as exc:
-                        print(f"页面模板未保存：{exc}")
+                        _console(f"页面模板未保存：{exc}")
                         return 1
-                    print(f"{LABELS[page]}模板已保存，下次采集起生效。")
+                    _console(f"{LABELS[page]}模板已保存，下次采集起生效。")
                     return 0
                 config = store.config()
                 transport = HttpTransport(config["server"], config["token"]) if config else None
                 sync = SyncWorker(store, transport)
                 if args.sync_once:
                     ok = sync.once(max_requests=store.pending_count() + len(store.sessions()) + 1)
-                    print(f"待传截图：{store.pending_count()}；{sync.last_error or '本次同步完成'}")
+                    _console(f"待传截图：{store.pending_count()}；{sync.last_error or '本次同步完成'}")
                     return 0 if ok else 1
                 from .gui import run_gui
                 keyframes = not args.legacy
@@ -106,11 +117,11 @@ def main(argv=None) -> int:
                     replay_store.close()
                 store.close()
     except KeyboardInterrupt:
-        print("操作已停止；未确认的数据保留。")
+        _console("操作已停止；未确认的数据保留。")
         return 130
     except Exception:
         # Never interpolate arbitrary exceptions: they can carry URLs or secrets.
-        print("采集器操作失败：请检查数据目录、实例占用、会话 ID 或界面运行环境；已有数据保留。")
+        _console("采集器操作失败：请检查数据目录、实例占用、会话 ID 或界面运行环境；已有数据保留。")
         return 1
 
 

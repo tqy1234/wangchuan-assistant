@@ -348,8 +348,14 @@ class ResearchEntryTests(unittest.TestCase):
             self.assertEqual(main(['--gui', '--legacy', '--data-dir', str(path / 'legacy')]), 0)
             self.assertEqual(len(instances), 1)
             self.assertIsNone(calls[-1]['research'])
-            with patch('wangchuan_collector.gui.run_gui', side_effect=RuntimeError('simulated')):
-                self.assertEqual(main(['--gui', '--data-dir', str(path / 'failure')]), 1)
+            import io
+            with io.BytesIO() as raw:
+                with io.TextIOWrapper(raw, encoding='cp1252') as console, \
+                     patch('sys.stdout', console), \
+                     patch('wangchuan_collector.gui.run_gui', side_effect=RuntimeError('simulated')):
+                    self.assertEqual(main(['--gui', '--data-dir', str(path / 'failure')]), 1)
+                    console.flush()
+                    self.assertTrue(raw.getvalue())
             self.assertTrue(instances[-1].closed)
 
 
