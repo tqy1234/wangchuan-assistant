@@ -343,7 +343,7 @@ class ResearchEntryTests(unittest.TestCase):
              patch('wangchuan_collector.gui.run_gui', side_effect=run_gui):
             path = Path(tmp)
             self.assertEqual(main(['--gui', '--data-dir', str(path / 'modern')]), 0)
-            self.assertEqual(instances[0].directory, path / 'modern/research')
+            self.assertEqual(instances[0].directory, (path / 'modern/research').resolve())
             self.assertTrue(instances[0].closed)
             self.assertEqual(main(['--gui', '--legacy', '--data-dir', str(path / 'legacy')]), 0)
             self.assertEqual(len(instances), 1)
