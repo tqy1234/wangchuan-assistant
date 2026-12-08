@@ -15,10 +15,17 @@ jobs:
       - run: python -m pip install --break-system-packages --require-hashes -r backend/requirements.lock
       - run: python -m pip install --break-system-packages --no-deps -e backend
       - run: python -m pytest backend/tests -q
-      - run: python -I tools/test_base_database.py
-      - run: python -I tools/test_collector.py
-      - run: python -I tools/test_page_anchors.py
-      - run: python -I tools/test_project_environment.py
+      - run: python -I tests/catalog/test_base_database.py
+      - run: python -I tests/collector/test_collector.py
+      - run: python -I tests/collector/test_keyframe_recorder.py
+      - run: python -I tests/collector/test_local_replay.py
+      - run: python -I tests/collector/test_page_anchors.py
+      - run: python -I tests/environment/test_project_environment.py
+      - run: python -I tests/offline/test_materialize_match_records.py
+      - name: Native workbench UI interactions
+        run: |
+          xvfb-run -a python -I tests/collector/test_collector_gui.py
+          xvfb-run -a python -I tests/collector/test_research_gui.py
       - run: python -I tools/audit_publication.py
       - uses: actions/setup-node@v4
         with:
@@ -29,8 +36,14 @@ jobs:
         working-directory: frontend
       - run: npm run build
         working-directory: frontend
-      - run: node tools/test_grading_state.cjs
-      - run: node tools/test_analyze_grading_results.cjs
+      - run: node tests/js/test_grading_state.cjs
+      - run: node tests/js/test_match_grading.cjs
+      - run: node tests/js/test_analyze_grading_results.cjs
+      - run: node tests/js/test_capture_review_state.cjs
+      - run: node tests/js/test_capture_review_v2.cjs
+      - run: node tests/js/test_capture_review_v3.cjs
+      - run: node tests/js/test_capture_review_v4.cjs
+      - run: node tests/js/test_capture_review_v5.cjs
   collector-windows:
     runs-on: windows-latest
     steps:
@@ -39,7 +52,15 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install --break-system-packages --require-hashes -r collector/requirements.lock
-      - run: python -I tools/test_collector.py
-      - run: python -I tools/test_page_anchors.py
-      - run: python -I tools/test_windows_launchers.py
-      - run: python -I tools/test_project_environment.py
+      - run: python -I tests/collector/test_collector.py
+      - run: python -I tests/collector/test_keyframe_recorder.py
+      - run: python -I tests/collector/test_local_replay.py
+      - run: python -I tests/collector/test_page_anchors.py
+      - run: python -I tests/environment/test_windows_launchers.py
+      - run: python -I tests/collector/test_collector_gui.py
+      - run: python -I backend/tests/test_replay_analysis.py
+      - run: python -I backend/tests/test_research_knowledge.py
+      - run: python -I backend/tests/test_research_cases.py
+      - run: python -I backend/tests/test_research_workspace.py
+      - run: python -I tests/collector/test_research_gui.py
+      - run: python -I tests/environment/test_project_environment.py

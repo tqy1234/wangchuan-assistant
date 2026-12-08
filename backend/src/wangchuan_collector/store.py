@@ -24,6 +24,11 @@ def default_data_dir() -> Path:
     return user_data_path("WangchuanCollector", appauthor=False)
 
 
+def default_workbench_dir() -> Path:
+    # Older collector executables do not understand report-media retention pins.
+    return user_data_path("WangchuanWorkbench", appauthor=False)
+
+
 def atomic_write(path: Path, data: bytes) -> None:
     """Flush file contents before publishing the new name, on the same volume."""
     descriptor, name = tempfile.mkstemp(prefix=".writing-", dir=path.parent)
@@ -96,6 +101,8 @@ class Store:
                 captured_at TEXT NOT NULL, elapsed_ms INTEGER NOT NULL, path TEXT NOT NULL,
                 sha256 TEXT NOT NULL, page_hint TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS replay_retention (
+                session_id TEXT PRIMARY KEY REFERENCES sessions(id));
         """)
         columns = {row[1] for row in self.db.execute("PRAGMA table_info(frames)")}
         with self.db:
@@ -280,7 +287,8 @@ class Store:
             for row in rows:
                 if freed >= needed:
                     break
-                if row["session_id"] in self.exporting:
+                if row["session_id"] in self.exporting or self.db.execute(
+                        "SELECT 1 FROM replay_retention WHERE session_id=?", (row["session_id"],)).fetchone():
                     continue
                 # Commit the intent first: after an abrupt exit recover() finishes the removal,
                 # so a frame is never left looking exportable without its file.
@@ -293,6 +301,28 @@ class Store:
                     with self.db:
                         self.db.execute("UPDATE frames SET released=0 WHERE frame_id=?", (row["frame_id"],))
         return freed
+
+    def replay_snapshots(self) -> list[tuple[dict, list[dict]]]:
+        """Pin local report sources before returning a consistent queue snapshot.
+
+        Existing released images stay released; no claims that they can be restored.
+        Pins survive restarts and are distinct from temporary ZIP export protection.
+        """
+        with self.lock, self.db:
+            sessions = self.db.execute("SELECT * FROM sessions ORDER BY rowid").fetchall()
+            result = []
+            for session in sessions:
+                self.db.execute("INSERT OR IGNORE INTO replay_retention VALUES (?)", (session['id'],))
+                rows = self.db.execute("SELECT * FROM frames WHERE session_id=? ORDER BY sequence",
+                                       (session['id'],)).fetchall()
+                result.append(({k: session[k] for k in ('id', 'started_at', 'ended_at', 'state')},
+                    [{k: row[k] for k in ('frame_id', 'session_id', 'sequence', 'captured_at',
+                     'elapsed_ms', 'path', 'sha256', 'page_hint', 'released')} for row in rows]))
+            return result
+
+    def replay_preserved(self) -> bool:
+        with self.lock:
+            return self.db.execute('SELECT 1 FROM replay_retention LIMIT 1').fetchone() is not None
 
     def _metadata(self, row) -> dict:
         return {"kind": "wangchuan-capture-frame", "schema_version": 1,

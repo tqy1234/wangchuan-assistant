@@ -75,6 +75,6 @@ SQL 约束去重、来源基本必填与启用门槛；服务仍须事务内核�
 
 提案接口为 GET /api/characters/{id}/visual-materials、POST /api/visual-materials/intake-preview 与 intake-commit。提交须验证预览指纹、最新修订和文件；用途／外观修改留修订，启用参考使用明确操作。这些接口尚未发布。
 
-验收关注：一图可按 BP 用途和照影外观同时查到；重复确认不增同类素材；未知、坏裁剪和缺真值错题不入角色目录；旧图哈希不变；身份冲突不进入启用参考；外观补齐不增图；纠正保留历史并撤销失效引用；新素材默认关闭；旧预测与评估不改写。约束回归测试为 [test_visual_material_schema.py](../tools/test_visual_material_schema.py)，使用内存夹具，不依赖实际人物或当前库存数量。
+验收关注：一图可按 BP 用途和照影外观同时查到；重复确认不增同类素材；未知、坏裁剪和缺真值错题不入角色目录；旧图哈希不变；身份冲突不进入启用参考；外观补齐不增图；纠正保留历史并撤销失效引用；新素材默认关闭；旧预测与评估不改写。约束回归测试为 [test_visual_material_schema.py](../tests/catalog/test_visual_material_schema.py)，使用内存夹具，不依赖实际人物或当前库存数量。
 
 检索与分组经验见 [识别经验](recognition-lessons.md)，来源和判卷格式见 [数据契约](data-contracts.md)。

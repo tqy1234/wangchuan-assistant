@@ -1,0 +1,276 @@
+"""Research application service, independent of MuMu and the capture queue.
+
+The GUI owns worker threads. Durable jobs record completion/interruption, but
+never automatically replay a paid model call after a restart.
+"""
+from __future__ import annotations
+
+from copy import deepcopy
+import hashlib
+import json
+from pathlib import Path
+import os
+import tempfile
+import threading
+from uuid import uuid4
+import zipfile
+
+from wangchuan_collector.analysis_service import AnalysisService
+from wangchuan_collector.replay_store import ReplayStore
+from wangchuan_replay.records import digest
+from .cases import CaseStore, _SQLiteStore, _json
+from .feedback import FeedbackStore
+from .knowledge import KnowledgeStore
+from .providers import OfflineProvider, CompatibleModelProvider
+from .sources import SourceSyncService, register_defaults
+
+
+class ResearchWorkspace:
+    def __init__(self, directory, *, adapters=None):
+        self.directory = Path(directory)
+        self.directory.mkdir(parents=True, exist_ok=True)
+        self.knowledge = KnowledgeStore(self.directory / 'knowledge.sqlite3')
+        self.cases = CaseStore(self.directory / 'cases.sqlite3')
+        self.feedback = FeedbackStore(self.directory / 'feedback.sqlite3')
+        self.reports = ReplayStore(self.directory / 'analysis.sqlite3')
+        self.analysis = AnalysisService(self.reports)
+        self.jobs = _SQLiteStore(self.directory / 'jobs.sqlite3')
+        self.sources = SourceSyncService(self.knowledge, adapters)
+        self.source_ids = register_defaults(self.knowledge)
+        self._state_lock = threading.RLock()
+        with self.jobs._transaction() as db:
+            db.execute('''CREATE TABLE IF NOT EXISTS jobs (
+                id TEXT PRIMARY KEY, job_key TEXT UNIQUE NOT NULL, kind TEXT NOT NULL,
+                status TEXT NOT NULL, result TEXT, error TEXT)''')
+            db.execute('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+            db.execute("UPDATE jobs SET status='interrupted',error='程序关闭时未完成；不会自动重试' WHERE status='running'")
+
+    def close(self):
+        for store in (self.jobs, self.reports, self.feedback, self.cases, self.knowledge):
+            store.close()
+
+    def _setting(self, key, default=None):
+        with self.jobs._transaction() as db:
+            row = db.execute('SELECT value FROM settings WHERE key=?', (key,)).fetchone()
+        return json.loads(row['value']) if row else default
+
+    def _set(self, key, value):
+        with self.jobs._transaction() as db:
+            db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)', (key, _json(value)))
+
+    def _task(self, kind, parameters, work, *, cached=False):
+        key = digest([kind, parameters]) if cached else uuid4().hex
+        jid = 'job_' + key
+        with self.jobs._transaction() as db:
+            old = db.execute('SELECT * FROM jobs WHERE job_key=?', (key,)).fetchone()
+            if old and old['status'] == 'success':
+                return json.loads(old['result'])
+            if old and old['status'] == 'running':
+                raise ValueError('相同任务正在运行')
+            if old:
+                # Failed/interrupted calls require a new explicit click, never an automatic retry.
+                key, jid = uuid4().hex, 'job_' + uuid4().hex
+            db.execute('INSERT INTO jobs VALUES (?,?,?,?,NULL,NULL)', (jid, key, kind, 'running'))
+        try:
+            result = work()
+            state = 'blocked' if isinstance(result, dict) and result.get('status') in (
+                'tool_unavailable', 'metadata_only', 'restricted', 'error') else 'success'
+            with self.jobs._transaction() as db:
+                db.execute('UPDATE jobs SET status=?,result=? WHERE id=?', (state, _json(result), jid))
+            return result
+        except Exception as exc:
+            with self.jobs._transaction() as db:
+                db.execute('UPDATE jobs SET status=?,error=? WHERE id=?',
+                           ('failed', f'操作未完成（{type(exc).__name__}）；未保存异常正文或密钥', jid))
+            raise
+
+    def _version(self):
+        return self.knowledge.snapshot(mode='target', game_version=self._setting('game_version', 'unknown'))
+
+    def _active(self, version):
+        active = self.feedback.active
+        return active if active and active['knowledge_version'] == version else None
+
+    def import_cases(self, path):
+        path = Path(path)
+        with path.open('rb') as stream:
+            raw = stream.read(32 * 1024 * 1024 + 1)
+        if len(raw) > 32 * 1024 * 1024:
+            raise ValueError('对局文件超过 32 MiB')
+        packet = json.loads(raw)
+        def work():
+            counts = self.cases.import_records(packet, hashlib.sha256(raw).hexdigest())
+            # Local-only hint; never sent to inference or exported.
+            root = path.parent.parent
+            if path.parent.name == 'match-records' and (root / 'evidence').is_dir():
+                self._set('media:' + packet['batch_id'], str(root.resolve()))
+            return counts
+        return self._task('import_cases', [], work)
+
+    def import_text(self, source_id, title, url, text, published_at=None):
+        if not isinstance(text, str) or len(text.encode('utf-8')) > 1024 * 1024:
+            raise ValueError('单篇文字超过 1 MiB')
+        def work():
+            document = self.knowledge.record_document(source_id, title, url, text, published_at)
+            claims = self.knowledge.extract_claims(document)
+            return {'document_id': document, 'pending_claim_ids': [c['id'] for c in claims],
+                    'status': 'success' if text.strip() else 'metadata_only'}
+        return self._task('import_text', [], work)
+
+    def sync_source(self, source_id):
+        return self._task('sync_source', [source_id], lambda: self.sources.sync(source_id))
+
+    def review(self, claim_id, approve, reviewer, mode='target', game_version='unknown', conditions=''):
+        def work():
+            with self._state_lock:
+                self.knowledge.review_claim(claim_id, approve, reviewer, mode, game_version, conditions)
+                return {'claim_id': claim_id, 'status': 'approved' if approve else 'rejected',
+                        'knowledge_version': self._version()}
+        return self._task('review', [], work)
+
+    def _report(self, case_id):
+        # No file I/O or availability mutation: imported evidence remains unverified.
+        # Original media is deliberately outside this portable research MVP.
+        report, _ = self.reports.put_case_report(self.cases.report(case_id))
+        return report
+
+    def _context(self, case_id, version):
+        report = self._report(case_id)
+        names = [unit.get('name', '') for record in report['records']
+                 for side in ('our', 'opponent') for unit in record['lineup'][side] if isinstance(unit, dict)]
+        knowledge = self.knowledge.provider(version, query=' '.join(names))
+        context = self.analysis.prepare(report['session_id'], knowledge=knowledge, knowledge_version=version)
+        active = self._active(version)
+        context['workflow_policy_id'] = active['id'] if active else None
+        context['workflow_hint'] = active['text'] if active else None
+        context.pop('context_sha256')
+        context['context_sha256'] = digest(context)
+        self.reports.register_analysis_context(context)
+        return context
+
+    def analyze_case(self, case_id, *, endpoint='', model='', api_key='', game_version='unknown'):
+        provider = CompatibleModelProvider(endpoint, model, api_key) if endpoint.strip() else OfflineProvider()
+        with self._state_lock:
+            self._set('game_version', game_version)
+            version = self._version()
+            context = self._context(case_id, version)
+        # Model calls hold no SQLite or workspace state lock.
+        result = self._task('analyze', [context['context_sha256'], provider.name, endpoint, model],
+            lambda: self.analysis.run(context['context_sha256'], provider)['result'], cached=True)
+        # Re-select a cached engine's attachment when another engine has since run.
+        self.analysis.accept(result, allow_stale=True)
+        return result
+
+    def case_detail(self, case_id):
+        with self._state_lock:
+            case = self.cases.get(case_id)
+            version = self._version()
+            context = self._context(case_id, version)
+            analysis = self.reports.analysis_for_context(context['context_sha256'])
+            return {'case': case, 'report': self.reports.get(context['session_id']), 'analysis': analysis}
+
+    def add_feedback(self, case_id, rating, reason):
+        def work():
+            with self._state_lock:
+                detail = self.case_detail(case_id)
+                analysis = detail['analysis']
+                if analysis is None:
+                    raise ValueError('先运行当前版本的分析，再提交评价')
+                case = detail['case']
+                fid = self.feedback.add_feedback(case_id, case['revision'], analysis['context_sha256'], rating, reason)
+                pid = self.feedback.propose(case, fid, analysis['knowledge_version'])
+                return {'feedback_id': fid, 'policy_id': pid, 'status': 'proposed'}
+        return self._task('feedback', [], work)
+
+    def evaluate(self, policy_id):
+        return self._task('evaluate', [], lambda: self.feedback.evaluate(policy_id,
+            [self.cases.get(c['case_id']) for c in self.cases.list_cases()], self._version()))
+
+    def activate(self, policy_id, reviewer):
+        def work():
+            with self._state_lock:
+                self.feedback.activate(policy_id, reviewer, self._version())
+                return {'policy_id': policy_id, 'status': 'active'}
+        return self._task('activate', [], work)
+
+    def rollback(self, reviewer):
+        def work():
+            with self._state_lock:
+                self.feedback.rollback(reviewer)
+                return {'active': self._active(self._version())}
+        return self._task('rollback', [], work)
+
+    def summary(self):
+        with self.jobs._transaction() as db:
+            rows = [dict(r) for r in db.execute('SELECT * FROM jobs ORDER BY rowid DESC LIMIT 100')]
+        for row in rows:
+            row.pop('job_key')
+            row['result'] = json.loads(row['result']) if row['result'] else None
+        sources = self.knowledge.sources()
+        for source in sources:
+            latest = next((r['result'] for r in rows if isinstance(r['result'], dict)
+                           and r['result'].get('source_id') == source['id']), None)
+            source['last_status'] = latest['status'] if latest else 'not_run'
+        return {'sources': sources, 'claims': self.knowledge.claims(), 'cases': self.cases.list_cases(),
+                'policies': self.feedback.policies(), 'feedback': self.feedback.list_feedback(),
+                'active': self._active(self._version()), 'jobs': rows}
+
+    @staticmethod
+    def _portable_policy(policy):
+        keep = ('id', 'text', 'status', 'policy_version', 'category', 'hypothesis', 'feedback_id',
+                'analysis_context_sha', 'case_id', 'case_revision', 'knowledge_version', 'limitations')
+        result = {k: policy[k] for k in keep if k in policy}
+        evaluation = policy.get('evaluation')
+        if evaluation:
+            result['evaluation'] = {k: v for k, v in evaluation.items() if k != 'cases'}
+            result['evaluation']['cases'] = [{k: c[k] for k in ('case_id', 'case_revision', 'source_revision', 'facts_sha256')}
+                                             for c in evaluation['cases']]
+        return result
+
+    def export_case(self, case_id, path):
+        path = Path(path)
+        if path.suffix.lower() != '.zip' or path.resolve().is_relative_to(self.directory.resolve()):
+            raise ValueError('研究包请保存为数据目录之外的 ZIP 文件')
+        def work():
+            with self._state_lock:
+                detail = self.case_detail(case_id)
+                version = self._version()
+                context = self._context(case_id, version)
+                case = detail['case']
+                policies = [self._portable_policy(p) for p in self.feedback.policies() if p['case_id'] == case_id]
+                feedback = [{k: f[k] for k in ('id', 'case_id', 'case_revision', 'analysis_context_sha', 'rating')}
+                            for f in self.feedback.list_feedback(case_id)]
+                packet = {'kind': 'research-review-bundle', 'schema_version': 1,
+                          'case_id': case_id, 'case_revision': case['revision'],
+                          'source_revision': case['source_revision'],
+                          'source_sha256': case['metadata']['source_sha'],
+                          'facts_sha256': case['metadata']['facts_sha256'],
+                          'context': context, 'analysis': detail['analysis'],
+                          'feedback': feedback, 'policies': policies,
+                          'limitations': ['原图未打包且未检查可用性；不含玩家显示字段、原始备注、模型密钥和完整数据库。',
+                                          '本包用于复盘阅读，不是 Mac v1 采集包，也不是战术收益证明。']}
+            content = json.dumps(packet, ensure_ascii=False, indent=2)
+            text = ['忘川研究复盘', f"案例：{case_id}（版本 {case['revision']}）",
+                    f'知识快照：{version}', '原图未打包；人工胜负不等同结果图。', '']
+            if detail['analysis']:
+                text += [c['text'] for c in detail['analysis']['claims']]
+            else:
+                text += ['当前版本尚无分析附件。']
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd, temporary = tempfile.mkstemp(prefix='.research-', suffix='.zip', dir=path.parent)
+            os.close(fd)
+            try:
+                with zipfile.ZipFile(temporary, 'w', zipfile.ZIP_DEFLATED) as archive:
+                    archive.writestr('review.json', content)
+                    archive.writestr('report.md', '\n\n'.join(text))
+                    archive.writestr('manifest.json', json.dumps({'kind': packet['kind'], 'schema_version': 1,
+                        'files': {'review.json': hashlib.sha256(content.encode()).hexdigest(),
+                                  'report.md': hashlib.sha256('\n\n'.join(text).encode()).hexdigest()}}, indent=2))
+                with open(temporary, 'r+b') as stream:
+                    os.fsync(stream.fileno())
+                os.replace(temporary, path)
+            finally:
+                if os.path.exists(temporary):
+                    os.unlink(temporary)
+            return {'stored': True, 'case_id': case_id, 'media_included': False}
+        return self._task('export', [], work)
