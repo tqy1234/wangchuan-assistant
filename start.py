@@ -52,7 +52,7 @@ def main() -> None:
         return
     if args.check:
         run([str(python), "-m", "pytest"], ROOT / "backend")
-        run([str(python), "-I", str(ROOT / "tools/test_base_database.py")])
+        run([str(python), "-I", str(ROOT / "tests/catalog/test_base_database.py")])
     if not args.no_build:
         _node, npm = ensure_node(ROOT)
         if not args.no_install:

@@ -21,12 +21,12 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install --break-system-packages --require-hashes -r collector/requirements.lock
       - run: python -m pip install --break-system-packages pyinstaller==6.16.0
-      - run: python -I tools/test_collector.py
-      - run: python -I tools/test_keyframe_recorder.py
-      - run: python -I tools/test_local_replay.py
-      - run: python -I tools/test_page_anchors.py
-      - run: python -I tools/test_windows_launchers.py
-      - run: python -I tools/test_collector_gui.py
+      - run: python -I tests/collector/test_collector.py
+      - run: python -I tests/collector/test_keyframe_recorder.py
+      - run: python -I tests/collector/test_local_replay.py
+      - run: python -I tests/collector/test_page_anchors.py
+      - run: python -I tests/environment/test_windows_launchers.py
+      - run: python -I tests/collector/test_collector_gui.py
       - run: python -I backend/tests/test_replay_analysis.py
       - run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name WangchuanCollector --paths backend/src tools/run_collector.py
       - shell: pwsh

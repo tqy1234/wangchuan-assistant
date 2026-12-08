@@ -48,8 +48,8 @@ flowchart LR
 | imports、annotations、annotation_types、workflow_files | 文件校验、证据、版本化人工标签、坐标与身份一致性 |
 | recognition*、bp_matcher | 持久任务、有限参考检索、逐槽复核、修订冲突和完整标注导出 |
 | wiki_vector_index、wiki_vector_match | 百科身份映射、参数隔离的特征缓存、检索和几何验证 |
-| grading_regions、grading_batch、tools/grading_* | 本批页面几何、冻结候选、离线人工判卷及统计 |
-| [analyze_grading_results.cjs](../tools/analyze_grading_results.cjs) | 复核导出文件，重算指标，输出待确认素材方案，不直接改库 |
+| grading_regions、grading_batch、tools/review | 本批页面几何、冻结候选、离线人工判卷及统计 |
+| [analyze_grading_results.cjs](../tools/review/analyze_grading_results.cjs) | 复核导出文件，重算指标，输出待确认素材方案，不直接改库 |
 | capture_adb、capture_pages、capture、capture_api、CaptureWorkbench | 本机受控取图、页面模板候选、后台采集、持久观察、候选归组与网页控制 |
 
 API／页面适配器调用应用用例，业务状态与文件处理保持分离。可选 OpenCV 代码只在视觉实验入口加载，正常网页服务不因这些实验强制加载大索引或神经网络。
@@ -62,8 +62,8 @@ API／页面适配器调用应用用例，业务状态与文件处理保持分�
 | --- | --- |
 | `wangchuan.match_records` | 纯Python数据计算；输入已由冻结审核规则重算的导出、身份库和证据包；全量组装、逐字段来源、稳定record_key、身份连接、完整性和复核缺项。不加载OCR、SQLAlchemy、Pillow或HTTP |
 | `wangchuan.match_record_store` | 本地JSON快照的进程间写锁、原子替换、修订冲突及紧凑的旧版本指纹；不接业务主库 |
-| `tools/materialize_match_records.py` | 参数/文件适配：调用可信JS重算、核对冻结提案、验证引用原图SHA、调用纯组装模块，再落快照 |
-| `tools/verify_capture_review.cjs` | 仅把页面packet当JSON数据读取，执行仓库审核状态引擎重新导出，拒绝缓存与状态不一致；模拟环境不持久化 |
+| `tools/offline/materialize_match_records.py` | 参数/文件适配：调用可信JS重算、核对冻结提案、验证引用原图SHA、调用纯组装模块，再落快照 |
+| `tools/review/verify_capture_review.cjs` | 仅把页面packet当JSON数据读取，执行仓库审核状态引擎重新导出，拒绝缓存与状态不一致；模拟环境不持久化 |
 | 图像/OCR提案工具与审核页 | 继续生成候选及接收显式人审；集中待办只导航，既有保存/采用语义与key不变 |
 
 来源原文、候选、人工确认与持久快照逐层分开。materializer不隐式ingest身份、不采用结果、不推断退出局。后续自动接入须提供等价的已验证输入，不能把未经审核的图像候选直接交给事实入口。模块化不增加Windows运行依赖，也未把离线计算接入截图线程。
@@ -90,9 +90,17 @@ API／页面适配器调用应用用例，业务状态与文件处理保持分�
 
 replay.sqlite3增量扩展analysis_contexts及analysis_outputs，原analysis_results保留当前结果兼容索引。新上下文不得引用未存的报告版本；默认旧文件导入仍可用，带知识结果必须对应已登记请求。历史输出按结果哈希幂等保留，查询当前结果同时匹配报告/知识/卡池版本；无需每次重新检索知识，更不会因读报告而触发模型。
 
-`wangchuan_replay.identities`承载人工确认、身份规范化、建议/合并/拆分规则，tools/build_player_identities只保留CLI与文件I/O，并重导出旧函数。G27匹配改用同一规范化函数；身份重复导入不增加历史，同修订不同原文拒绝。materializer实现指纹同时计入新共享模块，旧人审原文/冻结指纹不改写。暂不搬迁依赖NumPy/OpenCV的实验与视觉构建器到Windows运行包。
+`wangchuan_replay.identities`承载人工确认、身份规范化、建议/合并/拆分规则，tools/offline/build_player_identities只保留CLI与文件I/O，并重导出旧函数。G27匹配改用同一规范化函数；身份重复导入不增加历史，同修订不同原文拒绝。materializer实现指纹同时计入新共享模块，旧人审原文/冻结指纹不改写。暂不搬迁依赖NumPy/OpenCV的实验与视觉构建器到Windows运行包。
 
 当前仍是接口与生命周期基础，无真实在线模型、密钥配置页或可直接使用的知识库；引用校验只证明绑定关系，不证明模型战术判断正确。
+
+### 工具、测试与资源的目录边界
+
+`tools`根目录只保留5个薄入口：启动采集器、准备环境、基础库、Mac恢复、发布审计。批处理命令在`tools/offline`，实验驱动在`tools/experiments`，HTML模板与判卷状态/迁移JS在`tools/review`。测试全部移到`tests`的collector/environment/catalog/offline/js分组，`backend/tests`继续由pytest发现；JS公共夹具在`tests/js/helpers`，导入夹具不再执行另一套测试。每个移动后的Python入口自带项目根路径，不依赖调用时的工作目录。
+
+`wangchuan_offline.page_models`承载特征、训练、推理和评估数学内核，生成器与实验驱动共同调用，正式流水线不再导入实验CLI。该包显式依赖NumPy，采集运行时不导入；采集器CLI回归同时断言未加载numpy/cv2。测试仍覆盖版本迁移和旧导出兼容，但r968/711等一次性固定批次断言已移除，真实数据校验走显式verify入口。导入HTML仅作数据，测试只执行仓库内脚本。
+
+目录移动不改变旧冻结包、人审原文或其哈希算法；之后新建冻结产物的源指纹会包含移动后的路径与共享内核，因此与旧目录下生成的指纹不同，需要单独命名的输出目录，不覆盖旧结果。Windows EXE入口仍是tools/run_collector.py。
 
 ## 并发与运行约束
 

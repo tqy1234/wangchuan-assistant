@@ -71,7 +71,7 @@ def score(image, references) -> dict[str, float]  # 每类取参考中最大值
 
 `page_hint` 可取 `bp`／`versus`／`battle`（均在现有 `WIRE_HINTS` 中），v1 协议不变。Mac 端 `_group_plan` 已按 `page_hint` 补位，无需改动。
 
-## 4. 离线评估（`tools/eval_page_anchors.py`）
+## 4. 离线评估（`tools/experiments/eval_page_anchors.py`）
 
 - 输入：`--data-dir`（Mac 端 `runtime-data`）、`--labels`（本地 JSONL：`session_id`、`sequence`、`label`）。标注文件放在 `runtime-data/annotations/page-labels/`，不进仓库。
 - 输出：每类目标／非目标得分的 min／p10／中位数／最大值，按会话留一（用其他会话的参考打当前会话）的混淆表，以及把锚点结果代入 `Recorder` 回放后的保存帧数。
@@ -85,7 +85,7 @@ def score(image, references) -> dict[str, float]  # 每类取参考中最大值
 
 ## 6. 验收标准
 
-1. `tools/test_collector.py`、`backend/tests`、`tools/audit_publication.py` 全部通过；新增测试覆盖：锚点打分、宽高比回退、误校准拦截、BP 尾帧转正顺序、停止时转正、崩溃恢复。
+1. `tests/collector/test_collector.py`、`backend/tests`、`tools/audit_publication.py` 全部通过；新增测试覆盖：锚点打分、宽高比回退、误校准拦截、BP 尾帧转正顺序、停止时转正、崩溃恢复。
 2. 评估脚本在现有 4 个会话上按会话留一：清晰 `bp`／`versus` 零误判且召回 100%；有 HUD 的 `battle` 召回目标 ≥ 95%、非战斗误判目标为 0。无 HUD 的开战／转场另列，允许保守返回 unknown；报告全阶段与 HUD 子集两种口径，不把目标当实测。
 3. 回放 4 个会话：非战斗关键页（BP、对决）无丢失；每场 BP 的最后一帧被保存。
 4. 局限需在 PR 中写明：4 场、同设备同分辨率、无结算样本；真实 Windows 实机复测另行进行。
@@ -106,9 +106,9 @@ def score(image, references) -> dict[str, float]  # 每类取参考中最大值
 本地标签：`runtime-data/annotations/page-labels/2026-11-29-four-sessions.jsonl`；完整 JSON 报告：`runtime-data/capture-analysis/2026-11-29-anchors/evaluation.json`，均在原主仓库本地数据目录，不进入 Git。
 
 ```bash
-python tools/eval_page_anchors.py --data-dir /path/to/runtime-data --labels /path/to/page-labels.jsonl --replay
-python tools/eval_page_anchors.py --data-dir /path/to/runtime-data --labels /path/to/page-labels.jsonl --emit-builtins
-python -I tools/test_page_anchors.py
+python tools/experiments/eval_page_anchors.py --data-dir /path/to/runtime-data --labels /path/to/page-labels.jsonl --replay
+python tools/experiments/eval_page_anchors.py --data-dir /path/to/runtime-data --labels /path/to/page-labels.jsonl --emit-builtins
+python -I tests/collector/test_page_anchors.py
 ```
 
 `--emit-builtins` 只将可重现的 Python 参考常量输出到标准输出，不改数据库或代码。评估与回放只读主数据，临时上传队列在系统临时目录结束后清理。新测试同时纳入 Linux／Windows CI 与 Windows 打包前检查。
@@ -233,7 +233,7 @@ Mac 端现有数据实测：
 3. 胜负：`#290` 判 `win` 且分数 ≥ 0.95；战绩页 7 行胜／败全对，行→局映射 7/7 唯一。
 4. 误判：`battle`／`versus`／`bp` 三类在回归集上零交叉误判；新增 `result` 不把大厅、匹配中、战绩页误判为结算。
 5. 判卷页：每局 ≤ 4 张图、缺槽显式原因、文本零"疑似"表述；打开一局 ≤ 2 秒（本地）。
-6. 测试：`tools/test_collector.py`、`backend/tests`、`tools/audit_publication.py` 全绿；新增 `result` 锚点打分、窗口最优暂存、战绩行映射、槽位选择的单元测试。
+6. 测试：`tests/collector/test_collector.py`、`backend/tests`、`tools/audit_publication.py` 全绿；新增 `result` 锚点打分、窗口最优暂存、战绩行映射、槽位选择的单元测试。
 7. 隐私：文本与截图仍只在 `runtime-data/`；PR 与 issue 不出现昵称、积分与截图。
 
 ## 8.10 战绩页回填：可行，但主键不是"对手+对手英雄"
@@ -321,7 +321,7 @@ Mac 端现有数据实测：
 - 主库、原图、旧标注与百科索引均未改写；产物、试验批次和本地回归预测只在 runtime-data。网页审核不需要服务器或 OpenCV；只有重新生成候选使用现有可选实验环境。
 - PR #7 的 Windows SQLite 文件句柄问题已修复，Linux 和 Windows CI 均通过，已按授权合并；Windows 部署仍后置。新增离线判卷代码在本地工作区，未混入该 PR。
 
-打开 `runtime-data/match-grading/f686e9a47d5c6f130615/index.html`，先核对四图关系与战绩行，再审核 BP 页姓名。可隐藏候选独立标注；确认、纠正或说明无法判断，保存本局确认并导出 JSON。运行 `node tools/eval_match_grading.cjs predictions.json review.json` 复算指标，命令忽略导出文件自带的统计摘要，重新校验来源与真值。
+打开 `runtime-data/match-grading/f686e9a47d5c6f130615/index.html`，先核对四图关系与战绩行，再审核 BP 页姓名。可隐藏候选独立标注；确认、纠正或说明无法判断，保存本局确认并导出 JSON。运行 `node tools/review/eval_match_grading.cjs predictions.json review.json` 复算指标，命令忽略导出文件自带的统计摘要，重新校验来源与真值。
 
 ## 8.15 判卷发现：对方最后一手在 BP 页上未锁定（2026-11-30）
 
@@ -521,7 +521,7 @@ Mac 端现有数据实测：
 
 用户随后明确：本轮需要临时判卷平台，对 MLP 分类结果评分。交付本地静态网页：逐图显示原图入口、页面预测/分数及助手提案，人工明确确认页面、模式及采集建议；按人工页面标签单独计算全量模型与会话留出模型混淆和分母（训练内不算泛化成绩）。逐局显示证据、可修订分组/主图及待核对结构化文本，支持单独的分组确认和文本逐字段评分。浏览器本地保存进度，导出/导入带批次、模型/原图指纹和修订号的 sidecar；未知帧、未审帧及无来源文本不能自动确认。旧 r442 人审只在原图/槽位来源一致时复用字段，不能把旧确认传播到新切局。文本评分绑定当前文本哈希，修订分类、分组或文本后原评分标为过期。
 
-实现状态（2026-12-01）：`tools/build_capture_review.py` 将冻结的 770 帧和 20 个候选局生成独立静态页。逐图页同时展示 full-draft MLP、整会话留出 MLP、采集器提示、助手提案、来源图和 SHA 前缀；人工可确认页面类别、模式及 `yes|no|review` 采集建议。逐局页允许重新选择 BP／对决／战斗／结果证据、确认或排除分组、填写模式／我方／结果，并生成带引用的文本预览。文本字段按正确／错误／缺失／无证据断言／未评分打分；证据或文本修改会将相关评分置为 `stale`。状态只存在浏览器和导出的 `capture-review` sidecar，批次、manifest 和 assembly 指纹不一致时拒绝导入。本页仍是人工工作台，尚未产生任何人工真值或模型生产权重。
+实现状态（2026-12-01）：`tools/offline/build_capture_review.py` 将冻结的 770 帧和 20 个候选局生成独立静态页。逐图页同时展示 full-draft MLP、整会话留出 MLP、采集器提示、助手提案、来源图和 SHA 前缀；人工可确认页面类别、模式及 `yes|no|review` 采集建议。逐局页允许重新选择 BP／对决／战斗／结果证据、确认或排除分组、填写模式／我方／结果，并生成带引用的文本预览。文本字段按正确／错误／缺失／无证据断言／未评分打分；证据或文本修改会将相关评分置为 `stale`。状态只存在浏览器和导出的 `capture-review` sidecar，批次、manifest 和 assembly 指纹不一致时拒绝导入。本页仍是人工工作台，尚未产生任何人工真值或模型生产权重。
 
 补充校验：页面类别清楚但模式或采集建议未知时，类别可独立成为人工真值，模式与采集建议仍保持未知。MLP 总表及混淆矩阵仅使用明确确认的类别；全量模型排除训练哈希、整会话留出模型单独报告，导出还含逐会话分母和采集建议一致数。确认对局要求目标模式及已选证据帧的页面、模式、采集建议全部人工核对，已确认区间不能重叠。BP 十槽逐一记录姓名或缺失原因；文本评分以当前人工字段、来源帧 SHA256 和成员帧审阅状态的 SHA-256 指纹绑定，变动后评分快照过期。页面生成时重新计算全部 770 张来源 SHA256；自动保存失败会提示立即导出。旧七局 r442 未自动迁入新切局，需单独核对来源后再人工填写。
 
@@ -609,7 +609,7 @@ Mac 端现有数据实测：
 
 ### 8.19.6 第二轮未能执行的原因（实现事实）
 
-1. **名士为空是链路缺失，不是显示问题。** `tools/build_capture_review.py` 只复制冻结点位的 MLP、采集器提示与助手分组，不生成任何角色候选；唯一带候选的 `tools/build_match_grading.py` 只跑过旧 7 局 selection，未接入本批 20 局。页面槽位是自由文本输入，需要人工从 2560×1440 原图逐字录入 20 个名字；没有任何裁剪、没有候选、没有放大联动。
+1. **名士为空是链路缺失，不是显示问题。** `tools/offline/build_capture_review.py` 只复制冻结点位的 MLP、采集器提示与助手分组，不生成任何角色候选；唯一带候选的 `tools/offline/build_match_grading.py` 只跑过旧 7 局 selection，未接入本批 20 局。页面槽位是自由文本输入，需要人工从 2560×1440 原图逐字录入 20 个名字；没有任何裁剪、没有候选、没有放大联动。
 2. **交互成本高。** 逐帧页 48 张/页，每张要选页面、模式、采集建议再点确认；无键盘流、无“下一张未审”跳转、无“模型与人工不一致”筛选。对局页证据只能按序号下拉选择（无缩略图），十槽无裁剪、无候选、无局间导航。
 3. **评分对象本身没有内容。** 冻结助手文本对对决／战斗／结果都写“内容未自动提取”，BP 十槽全 null。对空文本做逐字段评分只能得到“缺失”，跳过是合理反应。
 
@@ -719,7 +719,7 @@ G20e/g 的控件已提供，新增负例数量及 history 真值复核尚未完�
 
 ### 8.20.1 v3 实现、真实批次与验收边界（2026-12-01）
 
-实现文件：`tools/build_match_records.py` 生成离线组装包，`tools/capture_record_review.js` 提供整局审核，`build_capture_review.py --records` 将冻结包接入独立 `review-v3.html`。v2 原页、候选包、r968 及既有人审文件保留。批次主输入仍是 770 帧／20 个候选局，原图与数据库只读。
+实现文件：`tools/offline/build_match_records.py` 生成离线组装包，`tools/review/capture_record_review.js` 提供整局审核，`build_capture_review.py --records` 将冻结包接入独立 `review-v3.html`。v2 原页、候选包、r968 及既有人审文件保留。批次主输入仍是 770 帧／20 个候选局，原图与数据库只读。
 
 本次冻结包为 `match-records/654e4e9a9cec9e7acb56/records.json`，指纹 `fbcbd6b2868576f84d6a3d5e1876b54bd3339ac5eef855cd4fd17f06935824ca`，2030 个带来源裁剪，生成耗时 75.523 秒（复用已验证、同索引且像素哈希一致的旧查询，组装重新计算）。组装的 200 个最终阵容槽有 195 个姓名提案；右侧 100 个手次中 41 个有单一揭示变化支持的顺序提案；40 个禁用栏位仅 1 个头像满足现有几何匹配门槛，其余显示低支持候选或未取得标记。这些是机器提案覆盖，**不是人工正确率、完整 BP 率或新模型成绩**。
 
@@ -837,7 +837,7 @@ P0 先做三项：固定本批 BP 布局规则（我方左侧、我方槽位 5�
 
 ### 8.24.5 G25 实现与交付（2026-12-02）
 
-实现位于 `tools/capture_record_review_v4.js`，由原构建器与 v3 共用逻辑一起内联，继续更新唯一入口 `review-v3.html`，没有新增作废网页。构建器读取同一冻结百科索引生成唯一姓名字典，加入 `jinge-bp-left-v1` 规则；仅 BP 左侧五槽及来源顺序明确时提出 5→1 手次，既有人审修订优先，其他页面不推断同样顺序。
+实现位于 `tools/review/capture_record_review_v4.js`，由原构建器与 v3 共用逻辑一起内联，继续更新唯一入口 `review-v3.html`，没有新增作废网页。构建器读取同一冻结百科索引生成唯一姓名字典，加入 `jinge-bp-left-v1` 规则；仅 BP 左侧五槽及来源顺序明确时提出 5→1 手次，既有人审修订优先，其他页面不推断同样顺序。
 
 确认依赖使用 `field-v1`：局关联绑定会话、局 ID 和边界；各字段绑定自己的来源、关联主图和相关侧身份。保存时先构造新字段事实，再绑定其实际来源，避免新来源刚保存就过期。备注与 BP 子类细化不影响身份事实；我方单槽变化只影响相关我方阵容／手次，对方、结果、禁用及局关联保留；边界变化仍使局关联待核对。已有原始评分保留，另导出 `fact_comparison` 供当前事实比较，状态／来源元数据不算身份变化。主视图以“已确认／待复核／已审核但有缺项”为主，历史评分在详情保留。
 
@@ -941,7 +941,7 @@ r1288 为第一次两阶段全部完成的导出：批次 2026-12-01-v1，修订
 
 本阶段（G26）交付物：
 1. **r1288 审计包**（本地）：`runtime-data/capture-analysis/2026-12-02-r1288/` 下的只读原件、SHA256、`summary.json`（逐局结果来源、证据可得性、异常局）。
-2. **离线结果证据工具**（仓库）：`tools/build_result_evidence.py` 及测试，输出结算横幅／底色候选、历史行解析、行↔局对齐提案；产物在本地 `capture-proposals/<batch>/result-evidence/<指纹>/`，含行裁剪与得分明细。
+2. **离线结果证据工具**（仓库）：`tools/offline/build_result_evidence.py` 及测试，输出结算横幅／底色候选、历史行解析、行↔局对齐提案；产物在本地 `capture-proposals/<batch>/result-evidence/<指纹>/`，含行裁剪与得分明细。
 3. **审核页升级**（同一路径 `review-v3.html`，版本迁移）：胜负区可选结算截图或历史行作为证据并保存来源等级；冲突提示；“可能为 BP 中止局”提示；未匹配行的漏采审计清单；角色名候选确认。保持存储 key、既有人审及 r1288 进度。
 4. **本地身份库**：`runtime-data/identities/players-v1.json` 及导入导出，只含人工确认项；导出记录以 `player_key` 引用。
 5. **评估报告**（本地 + issue 摘要）：结算绑定一致率、历史行逐行准确率、对齐结果、OCR 精确率、9 局未知中可被证据补齐的数量。
@@ -951,7 +951,7 @@ r1288 为第一次两阶段全部完成的导出：批次 2026-12-01-v1，修订
 
 ### 8.25.7 执行记录与实现决策（12-02）
 
-**结果证据工具** `tools/build_result_evidence.py`：
+**结果证据工具** `tools/offline/build_result_evidence.py`：
 - 子命令 `audit` 生成 r1288 审计包。子命令 `scan` 生成冻结证据。
 - 参考帧只按 SHA256 列在本地 `capture-analysis/2026-12-02-r1288/result-references.json`。
 - 判定方法：
@@ -959,7 +959,7 @@ r1288 为第一次两阶段全部完成的导出：批次 2026-12-01-v1，修订
   - 结算底色：取 160×90 缩略图两侧边缘的平均（R−B）。≥0.25 判胜，≤0.10 判负，两者之间不判。
   - 历史行胜负字形：饱和像素占比 ≥0.20 判胜，≤0.10 判负。
   - 证据等级：新增 `settlement_banner_reference`，用于“该帧本身就是唯一参考样本”的情况，例如负局横幅目前只有 1 张。
-- OCR：使用 macOS Vision 离线 OCR（`tools/ocr_vision.swift`，编译到 `runtime-data/tools-bin/`），无需下载模型。paddleocr 暂未评估，原 G26f 的 paddleocr 验证改为可选。
+- OCR：使用 macOS Vision 离线 OCR（`tools/offline/ocr_vision.swift`，编译到 `runtime-data/tools-bin/`），无需下载模型。paddleocr 暂未评估，原 G26f 的 paddleocr 验证改为可选。
 - 行↔局对齐采用单调 DP，允许“行无局”和“局无行”。配对规则：
   - 时间区间相容，容差 90 秒。
   - 分钟级的行要求对手名不冲突，并且对手名一致或阵容 top-3 重合 ≥3。
@@ -969,7 +969,7 @@ r1288 为第一次两阶段全部完成的导出：批次 2026-12-01-v1，修订
 - 未对上的行跨快照去重为 `uncaptured_match`。如果某行落在未配对局的时间内，提示 `possible_bp_forfeit_inside_match`。
 - 产物只写到 `capture-proposals/<batch>/result-evidence/<指纹前12位>/`。输入相同则跳过；输入不同而目录已存在则拒绝写入。
 
-**审核页 v5 层** `tools/capture_result_evidence_v5.js`，由 `build_capture_review.py --result-evidence` 打包：
+**审核页 v5 层** `tools/review/capture_result_evidence_v5.js`，由 `build_capture_review.py --result-evidence` 打包：
 - 构建器校验：证据包的 manifest 指纹、每个引用帧的 SHA256、裁图是否存在、match_id 是否属于本批。
 - 存储 key 不变；证据指纹只作为 `batch.result_evidence_fingerprint` 展示。
 - “采用”沿用 `saveManualResult`，来源记录 `{frame_id, sha256, evidence_level, bbox_px, row_index?, result_evidence_fingerprint}`，`origin=image_review`。
@@ -984,7 +984,7 @@ r1288 为第一次两阶段全部完成的导出：批次 2026-12-01-v1，修订
   - 对候选做过人工修改的，记为 `manual`，同时保留 OCR 原文。
 - 统计区增加证据计数和未采集行的审计清单。导出增加 `result_evidence`（每局状态、BP 退出提示）和 `players`。
 
-**身份库** `tools/build_player_identities.py`：
+**身份库** `tools/offline/build_player_identities.py`：
 - 只从审核导出中读取人工确认的角色名。按归一化后的（名, 服务器）分配本地随机 `player_key`。
 - 支持 **多个我方角色**：本批发现 2 个，s5 使用第二个。`self` 为 key 列表。
 - 同一批次重新导入时以最新修订为准，key 保持稳定；拒绝导入旧修订。
@@ -1064,7 +1064,7 @@ r1288 为第一次两阶段全部完成的导出：批次 2026-12-01-v1，修订
 
 ### 8.26.4 模块化实施与本批交付（2026-12-03）
 
-模块化采取最小职责边界：`wangchuan.match_records`负责无I/O的记录组装；`match_record_store`负责原子、带锁和幂等快照；`tools/materialize_match_records.py`只做文件/参数/来源适配。现有app装配、接收线程、OCR和图像提案不搬迁。`verify_capture_review.cjs`只把冻结页面packet作为数据，调用仓库内真实审核规则重算，拒绝状态与派生缓存矛盾的导出；不执行输入HTML里的脚本。完整性计算集中在记录模块，审核页原有legacy指标保留并明确区分。
+模块化采取最小职责边界：`wangchuan.match_records`负责无I/O的记录组装；`match_record_store`负责原子、带锁和幂等快照；`tools/offline/materialize_match_records.py`只做文件/参数/来源适配。现有app装配、接收线程、OCR和图像提案不搬迁。`verify_capture_review.cjs`只把冻结页面packet作为数据，调用仓库内真实审核规则重算，拒绝状态与派生缓存矛盾的导出；不执行输入HTML里的脚本。完整性计算集中在记录模块，审核页原有legacy指标保留并明确区分。
 
 G27b输出`runtime-data/match-records/2026-12-01-v1.json`，不是正式Match数据库表。稳定key绑定batch与match_id，修订/来源SHA另列。相同输入重复生成返回changed=false；旧修订或同修订不同原文拒绝；身份库merge/split或规则实现变化可在相同源修订下重建同key并保留前版指纹。身份必须同时匹配本次导出SHA、修订、局/画面侧/角色和具体确认记录；未保存的确认不会从同名局继承。记录只引用玩家key，姓名仍在本地身份库。导出后先重新ingest身份库，再materialize，才能连接新的确认。
 
@@ -1077,7 +1077,7 @@ G27c在原审核页增加折叠的集中复核入口，实时统计缺身份、�
 可复用命令（在功能工作树根目录运行，路径按本机数据目录填写）：
 
 ```sh
-python tools/materialize_match_records.py \
+python tools/offline/materialize_match_records.py \
   --review /path/to/review-export.json \
   --review-page /path/to/runtime-data/capture-proposals/2026-12-01-v1/review-v3.html \
   --identities /path/to/runtime-data/identities/players-v1.json \
@@ -1237,7 +1237,7 @@ ADB发现/校准、配对、数据库读取和导出仍在工作线程，Tk只�
 
 包只含已保存的正式证据；未采到的画面无法恢复，低清诊断不在v1采集包中。排查漏采/分类时按需另提供经筛选的诊断或反馈，分享前确认玩家信息范围，不附config或设备凭据。received只表示声明素材收到，不表示事实已齐全。
 
-新增tools/test_collector_gui.py，用真实Tk窗口与临时Store/ReplayStore验证导航、小窗口滚动、会话选择/导出绑定、空/忙/关闭状态，以及模拟设备发现/校准/六位配对、两类真实ZIP和关闭后报告刷新。Linux用Xvfb，Windows CI直接执行；模拟设备不代表MuMu实测。界面截图可以展示真实原生控件的模拟状态，Linux字体与Windows有差异，不能作为Windows实机截图。
+新增tests/collector/test_collector_gui.py，用真实Tk窗口与临时Store/ReplayStore验证导航、小窗口滚动、会话选择/导出绑定、空/忙/关闭状态，以及模拟设备发现/校准/六位配对、两类真实ZIP和关闭后报告刷新。Linux用Xvfb，Windows CI直接执行；模拟设备不代表MuMu实测。界面截图可以展示真实原生控件的模拟状态，Linux字体与Windows有差异，不能作为Windows实机截图。
 
 ## 8.30 智能分析端口闭环与共享身份整理（独立重构分支）
 
@@ -1247,9 +1247,27 @@ ADB发现/校准、配对、数据库读取和导出仍在工作线程，Tk只�
 
 replay.sqlite3以增量表扩展analysis_contexts和analysis_outputs，既有报告/身份/原图不迁移、不重写。上下文引用必须对应已存报告修订；同结果幂等保存，多次不同输出留历史。模型调用期间不持SQLite锁；调用前报告过期则不调用，运行中报告变化则保留过期附件但不显示为当前。文件导入默认拒绝过期，显式allow_stale才保留。当前结果同时匹配报告哈希、knowledge_version、roster_snapshot_id，查询不会重新检索知识。模型输出不修改阵容/胜负，applied_to_records由应用强制false。
 
-身份规则从tools/build_player_identities抽到wangchuan_replay.identities，CLI只保留参数/文件适配并重导出旧函数；G27组装引用同一身份规范化函数。重复同一导出不追加历史，同修订不同原文拒绝。materializer的implementation_sha256加入新共享模块，未来规则变化能够改变派生指纹；旧冻结批次和人审原文保持原样，不重新解释旧哈希算法。
+身份规则从tools/offline/build_player_identities抽到wangchuan_replay.identities，CLI只保留参数/文件适配并重导出旧函数；G27组装引用同一身份规范化函数。重复同一导出不追加历史，同修订不同原文拒绝。materializer的implementation_sha256加入新共享模块，未来规则变化能够改变派生指纹；旧冻结批次和人审原文保持原样，不重新解释旧哈希算法。
 
 本轮在refactor/analysis-boundaries独立整理，不改PR8的bdb668d Windows试用提交。新增假模型/知识源回归，验证知识增强调用/文件回导、重启持久化、报告/知识/卡池失效、并发更新、旧库默认附件、篡改/引用错误、上下文脱敏和身份CLI兼容。真实SDK、密钥管理、知识库索引/内容、超时重试/预算、GUI触发与线上评估均尚未接通，不能据此称已有智能BP或可靠模型结论。
+
+## 8.31 tools按职责分目录与测试模块化（独立重构分支）
+
+用户指出tools内测试和脚本混放。实际盘点根目录60个文件，其中26个测试；没有发现可直接整批废弃的业务CLI，问题在于实现、入口、资源和回归堆在同一层。本轮把55个文件移到按职责划分的目录，根目录只留5个已薄化的启动/环境/审计入口；未删除任何仍在CI或文档契约中使用的回归。
+
+| 目标 | 内容 |
+| --- | --- |
+| tests/collector、environment、catalog、offline、js | 原26个test文件按领域归类；backend/tests不变 |
+| tests/js/helpers | 从v3测试抽出的纯合成夹具；v4/v5改为导入夹具，不再因导入而执行v3，v3单独列入CI |
+| tools/offline | 数据回收、候选/记录构建、人审页生成、materialize、身份CLI和OCR源码 |
+| tools/experiments | 页面/百科实验驱动、锚点评估及可选依赖锁 |
+| tools/review | 三套判卷HTML模板、状态/迁移/界面JS、评估与校验CLI |
+
+`wangchuan_offline.page_models`承接原实验脚本中的15个纯函数及常量：特征、训练折标准化、推理、混淆矩阵、验收比较、锚点特征。AST逐函数比对与原实现一致，固定种子的线性/MLP输出在合成矩阵上完全相等；实验CLI只保留数据选择、LOSO编排和报告。build_capture_proposals不再导入实验命令，二者统一引用共享内核并把内核文件计入源指纹。该模块显式依赖NumPy，采集器入口回归断言运行时未加载numpy/cv2。
+
+路径迁移同步更新CI、start.py检查、README和文档链接。移动后的Python入口自行解析项目根；JS测试从仓库固定位置读取状态脚本，require其他测试的夹具依赖已消除。清理两处绑定r968修订与711真值的私人批次烟测尾部，v5真实页校验改为分类计数守恒而非预设零冲突；可选页面DOM检查不再默认读取本机个人数据，且只执行仓库脚本、不执行导入HTML里的代码。真实导出仍可用`tools/review/verify_capture_review.cjs`显式验证。
+
+兼容边界：旧冻结包、人审原文、原图和已有分析不迁移；r1331在迁移后的materializer上重算仍为20局、10基础可用、8事实齐全、126张来源图校验通过。源指纹以后按新路径/共享内核计算，旧目录生成的指纹不被改写或冒充一致，新实验需使用独立输出目录。本轮未推送远端，PR8的bdb668d试用包不受影响。
 
 ## 9. 本地 main 改动整合（2026-11-30）
 

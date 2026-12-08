@@ -96,7 +96,7 @@ finish须确认1..N帧无缺项及结束时间有效；Mac按来源sequence整�
 
 ## 离线判卷格式与统计
 
-离线网页与工作台是两条不同存储路径。网页仅在本页内存保存判卷，用户必须导出进度 JSON；重新打开后导入同批文件续判，不会自动写库。判卷页面位于 [运行产物目录](../runtime-data/reports/human-grading/grading.html)，由 [生成器](../tools/build_grading_page.py) 生成。
+离线网页与工作台是两条不同存储路径。网页仅在本页内存保存判卷，用户必须导出进度 JSON；重新打开后导入同批文件续判，不会自动写库。判卷页面位于 [运行产物目录](../runtime-data/reports/human-grading/grading.html)，由 [生成器](../tools/offline/build_grading_page.py) 生成。
 
 判卷文件 kind=wiki-vector-grading、schema_version=1，包含 batch_id、prediction_fingerprint、source_fingerprints、judgments、drafts、history 和 revision。导入必须与冻结批次及原图指纹匹配；统计由逐题记录重算，不信任导出文件中的可编辑汇总。
 
@@ -111,4 +111,4 @@ finish须确认1..N帧无缺项及结束时间有效；Mac按来源sequence整�
 
 分析分别报告页面、区域类型、清晰度及 cohort。cohort 区分新上传、旧未标注、旧标注回归与近重复；这些只是探索性分组，不是已确认对局 ID。人数、素材数、区域数与独立对局数分别统计。
 
-当前源码是格式的可执行定义：[标注校验](../backend/src/wangchuan/annotation_types.py)、[判卷引擎](../tools/grading_state.js)、[分析工具](../tools/analyze_grading_results.cjs)。参考启用与入库演进见 [视觉素材设计](character-visual-roles.md)。
+当前源码是格式的可执行定义：[标注校验](../backend/src/wangchuan/annotation_types.py)、[判卷引擎](../tools/review/grading_state.js)、[分析工具](../tools/review/analyze_grading_results.cjs)。参考启用与入库演进见 [视觉素材设计](character-visual-roles.md)。

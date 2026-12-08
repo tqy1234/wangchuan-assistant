@@ -203,7 +203,7 @@ class AnalysisLifecycleTest(unittest.TestCase):
     def test_identity_domain_and_cli_compatibility(self):
         from wangchuan.match_records import _identity
         import importlib.util
-        tool = Path(__file__).resolve().parents[2] / 'tools/build_player_identities.py'
+        tool = Path(__file__).resolve().parents[2] / 'tools/offline/build_player_identities.py'
         spec = importlib.util.spec_from_file_location('identity_cli_compat', tool)
         cli = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cli)

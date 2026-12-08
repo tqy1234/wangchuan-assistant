@@ -89,9 +89,9 @@ receipt = replay.analysis.run(context["context_sha256"], model_adapter)
 新判卷入口按局展示至多四张完整画面：BP 阵容、对决、战斗，以及结算或共享战绩图。点击主图可查看原 PNG；共享战绩只提供上下文，胜负需要人工核对行号和同局关系。每张卡同时展示原图裁剪与冻结的百科候选，可确认姓名、纠正、标记未知或坏裁剪；也可先隐藏候选独立标注。未确认的名字保持为空，我方侧和真实比赛时长不自动推断。
 
 ```bash
-python tools/build_match_grading.py --data-dir /path/to/runtime-data --selection /path/to/selection.json
-node tools/eval_match_grading.cjs /path/to/predictions.json /path/to/exported-review.json
-node tools/test_match_grading.cjs /path/to/index.html
+python tools/offline/build_match_grading.py --data-dir /path/to/runtime-data --selection /path/to/selection.json
+node tools/review/eval_match_grading.cjs /path/to/predictions.json /path/to/exported-review.json
+node tests/js/test_match_grading.cjs /path/to/index.html
 ```
 
 生成命令使用已有的可选 OpenCV／NumPy 实验环境和百科索引；网页审核与指标计算不需要 Python、网络或模型。结果在 `runtime-data/match-grading/<batch>/index.html`，用本机浏览器打开并保留同目录媒体及原数据的相对位置。进度尽量存入浏览器，请定期导出判卷 JSON；恢复时校验预测和来源指纹，较旧进度不能覆盖较新修订。候选先冻结，审核不会将本批裁剪自动加入参考库，也不写主数据库。
@@ -129,20 +129,38 @@ PR 合并前先审查最新提交与 CI，并取得对该 PR 的明确确认；�
 | [识别与评估经验](docs/recognition-lessons.md) | 方法、开销、隔离和工程经验 |
 | [视觉素材SQL提案](docs/schema/visual-materials.proposal.sql) | 内存约束测试，不是已发布迁移 |
 
-samples/ 是输入留存，runtime-data/ 保存业务数据。现有离线判卷页可在本机 runtime-data/reports/human-grading/grading.html 打开，刷新前需导出进度。百科 SIFT 仍为离线实验，依赖 tools/wiki-vector-requirements.txt；正常主站与采集器不加载这些可选依赖。
+samples/ 是输入留存，runtime-data/ 保存业务数据。现有离线判卷页可在本机 runtime-data/reports/human-grading/grading.html 打开，刷新前需导出进度。百科 SIFT 仍为离线实验，依赖 tools/experiments/wiki-vector-requirements.txt；正常主站与采集器不加载这些可选依赖。
+
+## 工具和测试目录
+
+| 位置 | 用途与依赖 |
+| --- | --- |
+| `tools/` 根目录5个入口 | 启动/打包采集器、准备环境、基础库、Mac恢复和发布审计；已有启动器路径保留 |
+| `tools/offline/` | 数据回收、候选/记录构建、人审页面和materialize等批处理命令；不是Windows采集运行时 |
+| `tools/experiments/` | 页面/百科视觉实验和锚点评估；可选NumPy/OpenCV依赖留在实验环境 |
+| `tools/review/` | HTML模板、判卷状态/迁移JS、评估与校验CLI |
+| `backend/src/wangchuan_offline/` | 可复用的离线模型数学内核，生成器和实验驱动共同调用；基础包导入不加载NumPy |
+| `tests/collector/` | 采集队列、关键帧、本地复盘、原生窗口与页面锚点回归 |
+| `tests/environment/` / `tests/catalog/` | 环境/CMD启动器、基础库和素材契约 |
+| `tests/offline/` / `tests/js/` | 离线视觉/构建与判卷回归；JS夹具在helpers，测试不再导入另一个测试来执行 |
+| `backend/tests/` | 后端API/业务及分析生命周期测试，仍由pytest发现 |
+
+旧`tools/test_*`路径已移除，命令和CI改用上述目录；测试不在日常客户端执行，也不随EXE试用包分发。旧判卷格式回归保留，但r968/711真值数等一次性固定批次烟测已从v2/v3测试移除。真实capture-review请用`node tools/review/verify_capture_review.cjs PAGE EXPORT`校验；导入HTML只作为数据，测试执行仓库中的状态脚本。
+
+这轮整理在独立重构分支，PR8的Windows试用版仍为bdb668d，未在远端更改。新建实验/冻结批次时，脚本和共享内核都纳入源指纹；既有冻结包继续只读，不覆盖旧结果或更改其哈希算法。
 
 ## 验证
 
 ```bash
 .venv/bin/python -m pytest backend/tests -q
-.venv/bin/python -I tools/test_collector.py
-.venv/bin/python -I tools/test_keyframe_recorder.py
-.venv/bin/python -I tools/test_local_replay.py
-python3 -I tools/test_base_database.py
-python3 -I tools/test_visual_material_schema.py
-node tools/test_grading_state.cjs
-node tools/test_analyze_grading_results.cjs
-node tools/test_grading_ui.cjs
+.venv/bin/python -I tests/collector/test_collector.py
+.venv/bin/python -I tests/collector/test_keyframe_recorder.py
+.venv/bin/python -I tests/collector/test_local_replay.py
+python3 -I tests/catalog/test_base_database.py
+python3 -I tests/catalog/test_visual_material_schema.py
+node tests/js/test_grading_state.cjs
+node tests/js/test_analyze_grading_results.cjs
+node tests/js/test_grading_ui.cjs
 ```
 
-python3 start.py --check 运行基础服务和网页构建检查。Windows 可在本机运行 python -I tools/test_collector.py。测试使用临时数据／模拟ADB；localhost 传输测试不代替真实 Windows MuMu、跨机网络及2—3小时长跑验收。网页初始布局预览不等于完整浏览器交互测试。
+python3 start.py --check 运行基础服务和网页构建检查。Windows 可在本机运行 python -I tests/collector/test_collector.py。测试使用临时数据／模拟ADB；localhost 传输测试不代替真实 Windows MuMu、跨机网络及2—3小时长跑验收。网页初始布局预览不等于完整浏览器交互测试。
