@@ -5,8 +5,8 @@ import json
 import threading
 from pathlib import Path
 
-from wangchuan_replay.analysis import analysis_context, validate_analysis
 from wangchuan_replay.reporting import html_report
+from .analysis_service import AnalysisService
 
 REFRESH_SECONDS = 2.0
 
@@ -14,6 +14,7 @@ REFRESH_SECONDS = 2.0
 class LocalReplay:
     def __init__(self, store, replay_store, directory: Path):
         self.store, self.replay = store, replay_store
+        self.analysis = AnalysisService(replay_store)
         self.directory = Path(directory) / "reports"
         self.lock = threading.RLock()
         self.wake = threading.Event()
@@ -99,22 +100,12 @@ class LocalReplay:
         self.rebuild()  # Includes durable queue changes before choosing the report revision.
         return export_report(self.replay.get(session_id), self.store.directory, destination)
 
-    def import_analysis(self, path: Path) -> dict:
-        """Optional LLM output: validated against the current snapshot, never applied to facts."""
-        result = json.loads(Path(path).read_text("utf-8"))
-        session_id = result.get("session_id")
-        report = self.replay.get(session_id)
-        context = analysis_context(report)
-        validate_analysis(result, context)
-        with self.replay.lock, self.replay.db:
-            self.replay.db.execute("INSERT OR REPLACE INTO analysis_results VALUES (?,?)",
-                                   (context["context_sha256"], json.dumps(result, ensure_ascii=False)))
-        return {"stored": True, "applied_to_records": False}
+    def import_analysis(self, path: Path, *, allow_stale=False) -> dict:
+        """Compatibility file adapter; analysis lifecycle belongs to AnalysisService."""
+        result = json.loads(Path(path).read_text('utf-8'))
+        self.analysis.accept(result, allow_stale=allow_stale)
+        return {'stored': True, 'applied_to_records': False}
 
-    def analysis_results(self, session_id):
-        report = self.replay.get(session_id)
-        context = analysis_context(report)
-        with self.replay.lock:
-            row = self.replay.db.execute("SELECT body FROM analysis_results WHERE context_sha=?",
-                                         (context["context_sha256"],)).fetchone()
-        return json.loads(row["body"]) if row else None
+    def analysis_results(self, session_id, *, knowledge_version='unconfigured', roster_snapshot_id=None):
+        return self.analysis.current(session_id, knowledge_version=knowledge_version,
+                                     roster_snapshot_id=roster_snapshot_id)

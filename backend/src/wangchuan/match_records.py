@@ -10,7 +10,7 @@ from collections import Counter
 from copy import deepcopy
 import hashlib
 import json
-import unicodedata
+from wangchuan_replay.identities import identity_key as _identity
 
 RULE_VERSION = "match-records-v1"
 SIDES = ("left", "right")
@@ -31,13 +31,6 @@ def _unique(rows: list[dict], key: str) -> dict:
             raise ValueError(f"duplicate {key}")
         out[value] = row
     return out
-
-
-def _identity(name: str, server: str | None) -> str:
-    def normalize(text):
-        return "".join(c for c in unicodedata.normalize("NFKC", text or "")
-                       if not c.isspace() and c not in "()（）[]【】、,，.。")
-    return normalize(name) + "|" + normalize(server)
 
 
 def _player(entry, side, store, batch, revision, review_sha, role):

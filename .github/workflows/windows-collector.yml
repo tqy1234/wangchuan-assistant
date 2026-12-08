@@ -27,6 +27,7 @@ jobs:
       - run: python -I tools/test_page_anchors.py
       - run: python -I tools/test_windows_launchers.py
       - run: python -I tools/test_collector_gui.py
+      - run: python -I backend/tests/test_replay_analysis.py
       - run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name WangchuanCollector --paths backend/src tools/run_collector.py
       - shell: pwsh
         run: |

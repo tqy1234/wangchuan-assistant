@@ -1239,6 +1239,18 @@ ADB发现/校准、配对、数据库读取和导出仍在工作线程，Tk只�
 
 新增tools/test_collector_gui.py，用真实Tk窗口与临时Store/ReplayStore验证导航、小窗口滚动、会话选择/导出绑定、空/忙/关闭状态，以及模拟设备发现/校准/六位配对、两类真实ZIP和关闭后报告刷新。Linux用Xvfb，Windows CI直接执行；模拟设备不代表MuMu实测。界面截图可以展示真实原生控件的模拟状态，Linux字体与Windows有差异，不能作为Windows实机截图。
 
+## 8.30 智能分析端口闭环与共享身份整理（独立重构分支）
+
+保留`from wangchuan_replay.analysis import ...`接口，原单文件拆为contracts/context/validation/runner。上下文投影深拷贝并限制嵌套来源元数据，默认不外发路径、玩家显示名或人工自由备注；知识只接受明确reviewed=true、版本匹配、有ID/文本/出处的条目，最多8条，扫描候选有界。结构和引用校验不等于战术结论正确。
+
+新增AnalysisService，用例顺序为prepare登记快照、run显式调用注入模型、accept接收附件、current按当前版本查询。登记报告/知识/卡池上下文后，合法知识增强结果可以通过原import_analysis文件入口保存，不再错误重建成默认无知识上下文。未知请求不能靠结果文件自带context绕过绑定；旧默认上下文导入及旧analysis_results读取保留兼容。采集/报告刷新不调用模型，GUI仍无模型设置或触发入口。
+
+replay.sqlite3以增量表扩展analysis_contexts和analysis_outputs，既有报告/身份/原图不迁移、不重写。上下文引用必须对应已存报告修订；同结果幂等保存，多次不同输出留历史。模型调用期间不持SQLite锁；调用前报告过期则不调用，运行中报告变化则保留过期附件但不显示为当前。文件导入默认拒绝过期，显式allow_stale才保留。当前结果同时匹配报告哈希、knowledge_version、roster_snapshot_id，查询不会重新检索知识。模型输出不修改阵容/胜负，applied_to_records由应用强制false。
+
+身份规则从tools/build_player_identities抽到wangchuan_replay.identities，CLI只保留参数/文件适配并重导出旧函数；G27组装引用同一身份规范化函数。重复同一导出不追加历史，同修订不同原文拒绝。materializer的implementation_sha256加入新共享模块，未来规则变化能够改变派生指纹；旧冻结批次和人审原文保持原样，不重新解释旧哈希算法。
+
+本轮在refactor/analysis-boundaries独立整理，不改PR8的bdb668d Windows试用提交。新增假模型/知识源回归，验证知识增强调用/文件回导、重启持久化、报告/知识/卡池失效、并发更新、旧库默认附件、篡改/引用错误、上下文脱敏和身份CLI兼容。真实SDK、密钥管理、知识库索引/内容、超时重试/预算、GUI触发与线上评估均尚未接通，不能据此称已有智能BP或可靠模型结论。
+
 ## 9. 本地 main 改动整合（2026-11-30）
 
 用户已明确授权解决冲突、提交推送 main，再评估功能分支与 main 的整合合理性。本节为执行规格；现有本地改动先以补丁、未跟踪文件副本和 stash 保存，运行数据与配对凭据不进入提交。

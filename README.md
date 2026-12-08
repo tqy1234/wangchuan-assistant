@@ -64,7 +64,15 @@ git log -1 --oneline
 
 短测通过后，再跑2–3个新会话8–12局及2–3小时MuMu长跑，反馈页面覆盖、实际图片数/字节、候选串局、停止重启、Mac离线/恢复和导出情况；当前不保证自动区分BP退出或完整逐手。测试完成、审查CI后，再明确确认本PR是否合并。
 
-知识库与推理接口位于 `wangchuan_replay.analysis`：输入绑定报告/知识/卡池修订，仅已审且版本一致的知识可进入上下文。默认不配置模型、不联网。分析只保存派生附件，引用错误/过期快照会拒绝；新报告修订使旧分析不再作为当前结果。在线提供方和模型配置界面仍待接入。
+知识库与推理开发接口位于 `wangchuan_replay.analysis` 包，分开定义契约、上下文、校验和调用；原有导入名称保留。`LocalReplay.analysis` 是统一服务入口，先准备并登记上下文，再显式调用提供方及保存派生结果。知识只接受已审且版本匹配的事实，绑定报告/知识/卡池版本；新报告使旧结果不再作为当前分析。默认不配置模型，不会在采集或报告刷新时调用模型。
+
+```python
+context = replay.analysis.prepare(session_id, knowledge=knowledge_adapter,
+                                  knowledge_version="v1", roster_snapshot_id="roster-1")
+receipt = replay.analysis.run(context["context_sha256"], model_adapter)
+```
+
+这是开发者接口示例，adapter由调用方提供，并在采集线程之外显式运行；GUI尚无模型配置/触发页，API Key管理、真实SDK、请求超时/重试、知识库索引和内容审核仍待接入。结果只保存分析附件，不写回胜负或阵容。已登记知识上下文的外部结果可通过原`import_analysis`文件入口导入，未知请求不会信任文件自行提供的上下文。
 
 ### 其他 Windows 测试机的数据怎样带回分析
 

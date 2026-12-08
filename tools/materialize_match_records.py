@@ -117,6 +117,7 @@ def run(args):
                           evidence_sha256=sha(evidence_raw) if evidence_raw else None)
     # Changes in either Python semantics or the JS confirmation rules invalidate derived output.
     code_files = [ROOT / "backend/src/wangchuan/match_records.py",
+                  ROOT / "backend/src/wangchuan_replay/identities.py",
                   ROOT / "backend/src/wangchuan/match_record_store.py", Path(__file__),
                   *[ROOT / "tools" / name for name in ("verify_capture_review.cjs", "capture_review.js",
                       "capture_record_review.js", "capture_record_review_v4.js", "capture_result_evidence_v5.js")]]
