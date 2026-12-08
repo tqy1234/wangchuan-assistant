@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import asdict
 from pathlib import Path
 import sqlite3
@@ -240,7 +241,7 @@ class KnowledgeTests(unittest.TestCase):
         self.assertEqual(self.facts(snapshot), provider.retrieve('', knowledge_version=snapshot))
         self.assertEqual(self.store._db.execute('PRAGMA journal_mode').fetchone()[0], 'wal')
         self.assertGreaterEqual(self.store._db.execute('PRAGMA busy_timeout').fetchone()[0], 5000)
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db:
             self.assertEqual(db.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
         with KnowledgeStore(':memory:') as memory:
             self.assertEqual(memory.sources(), [])

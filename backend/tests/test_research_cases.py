@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from copy import deepcopy
 import hashlib
 import json
@@ -244,7 +245,7 @@ class CasesTest(unittest.TestCase):
         validate_context(analysis_context(projected))
 
     def test_wal_persistence_and_concurrent_connections(self):
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db:
             self.assertEqual(db.execute("PRAGMA journal_mode").fetchone()[0], "wal")
         self.assertEqual(self.store._db.execute("PRAGMA busy_timeout").fetchone()[0], 5000)
         data = packet(record())
