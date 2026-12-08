@@ -116,13 +116,15 @@ class WorkspaceTests(unittest.TestCase):
 
     def test_model_response_citations_budget_and_no_persisted_key(self):
         w = self.workspace
-        captured = []
+        captured, authorizations = [], []
+        key = 'unit-test-' + 'header-only'
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *args):
                 pass
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
                 captured.append(body)
+                authorizations.append(self.headers.get('Authorization'))
                 context = json.loads(body['messages'][1]['content'])
                 result = {'context_sha256': context['context_sha256'], 'claims': [{
                     'record_key': context['matches'][0]['record_key'], 'text': '只说明缺项。',
@@ -136,14 +138,17 @@ class WorkspaceTests(unittest.TestCase):
         thread.start()
         try:
             endpoint = f'http://127.0.0.1:{server.server_port}/v1'
-            result = w.analyze_case(self.cid, endpoint=endpoint, model='mock', api_key='secret-unit-test')
+            result = w.analyze_case(self.cid, endpoint=endpoint, model='mock', api_key=key)
             self.assertTrue(result['model_used'])
             self.assertEqual(captured[0]['max_tokens'], 1800)
+            self.assertEqual(authorizations, ['Bearer ' + key])
+            for path in w.directory.glob('*.sqlite3*'):
+                self.assertNotIn(key.encode(), path.read_bytes())
             encoded = json.dumps(captured)
-            self.assertNotIn('secret-unit-test', encoded)
+            self.assertNotIn(key, encoded)
             self.assertNotIn('private-player', encoded)
             self.assertNotIn('private-note', encoded)
-            self.assertNotIn('secret-unit-test', json.dumps(w.summary()))
+            self.assertNotIn(key, json.dumps(w.summary()))
             self.assertEqual(w.analyze_case(self.cid, endpoint=endpoint, model='mock', api_key='other-key'), result)
             self.assertEqual(len(captured), 1)
         finally:
