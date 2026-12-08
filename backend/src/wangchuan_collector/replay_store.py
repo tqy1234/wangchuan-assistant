@@ -69,6 +69,31 @@ class ReplayStore:
                                 (session['id'], revision, report['content_sha256']))
             return report, True
 
+    def put_case_report(self, incoming):
+        """Persist a reviewed-case adapter snapshot without using raw-frame grouping."""
+        from copy import deepcopy
+        from wangchuan_replay.analysis import analysis_context
+        report = deepcopy(incoming)
+        if (report.get('kind') != 'local-session-report' or report.get('schema_version') != 1
+                or not str(report.get('session_id', '')).startswith('case:')):
+            raise ValueError('a namespaced reviewed-case report is required')
+        analysis_context(report)  # Validate the portable projection before storage.
+        unsigned = {k: v for k, v in report.items() if k not in ('revision', 'content_sha256')}
+        input_sha = digest(['reviewed-case-adapter-v1', unsigned])
+        with self.lock, self.db:
+            old = self.db.execute('SELECT revision,input_sha,body FROM reports WHERE session_id=?',
+                                  (report['session_id'],)).fetchone()
+            if old and old['input_sha'] == input_sha:
+                return json.loads(old['body']), False
+            report['revision'] = old['revision'] + 1 if old else 1
+            report.pop('content_sha256', None)
+            report['content_sha256'] = digest(report)
+            self.db.execute('INSERT OR REPLACE INTO reports VALUES (?,?,?,?,?)',
+                (report['session_id'], report['revision'], input_sha, report['content_sha256'], json.dumps(report, ensure_ascii=False)))
+            self.db.execute('INSERT INTO report_revisions VALUES (?,?,?)',
+                (report['session_id'], report['revision'], report['content_sha256']))
+            return report, True
+
     def get(self, session_id):
         with self.lock:
             row = self.db.execute('SELECT body FROM reports WHERE session_id=?', (session_id,)).fetchone()
@@ -80,7 +105,7 @@ class ReplayStore:
         with self.lock:
             reports = [json.loads(r['body']) for r in self.db.execute('SELECT body FROM reports')]
             # Rebuilding an older session must not move it ahead of the current one.
-            return sorted(reports, key=lambda r: (r['started_at'], r['session_id']), reverse=True)
+            return sorted(reports, key=lambda r: (r['started_at'] or '', r['session_id']), reverse=True)
 
     def register_analysis_context(self, context):
         from wangchuan_replay.analysis import validate_context
@@ -136,6 +161,15 @@ class ReplayStore:
                     validate_analysis(result, context)
                     return result
             return None
+
+    def analysis_for_context(self, context_sha):
+        """Exact lookup for callers that also bind workflow/model request context."""
+        with self.lock:
+            context = self.analysis_context(context_sha)
+            if context is None or self.get(context['session_id'])['content_sha256'] != context['source_report_sha256']:
+                return None
+            row = self.db.execute('SELECT body FROM analysis_results WHERE context_sha=?', (context_sha,)).fetchone()
+            return json.loads(row['body']) if row else None
 
     def analysis_history(self, session_id):
         with self.lock:

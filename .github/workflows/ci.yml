@@ -23,7 +23,9 @@ jobs:
       - run: python -I tests/environment/test_project_environment.py
       - run: python -I tests/offline/test_materialize_match_records.py
       - name: Native workbench UI interactions
-        run: xvfb-run -a python -I tests/collector/test_collector_gui.py
+        run: |
+          xvfb-run -a python -I tests/collector/test_collector_gui.py
+          xvfb-run -a python -I tests/collector/test_research_gui.py
       - run: python -I tools/audit_publication.py
       - uses: actions/setup-node@v4
         with:
@@ -57,4 +59,8 @@ jobs:
       - run: python -I tests/environment/test_windows_launchers.py
       - run: python -I tests/collector/test_collector_gui.py
       - run: python -I backend/tests/test_replay_analysis.py
+      - run: python -I backend/tests/test_research_knowledge.py
+      - run: python -I backend/tests/test_research_cases.py
+      - run: python -I backend/tests/test_research_workspace.py
+      - run: python -I tests/collector/test_research_gui.py
       - run: python -I tests/environment/test_project_environment.py

@@ -64,8 +64,8 @@ class ScrollPage(ttk.Frame):
         self.canvas.bind('<Configure>', lambda e: self.canvas.itemconfigure(self.window, width=e.width))
 
     def wheel(self, event):
-        # Scroll only when this page is shown; no global interference with a Combobox/Treeview.
-        if self.winfo_ismapped() and event.widget.winfo_class() not in ('Treeview', 'TCombobox'):
+        # Embedded lists and text areas own their scrolling.
+        if self.winfo_ismapped() and event.widget.winfo_class() not in ('Treeview', 'TCombobox', 'Text'):
             delta = -1 if getattr(event, 'num', 0) == 4 else 1 if getattr(event, 'num', 0) == 5 else (-1 if event.delta > 0 else 1)
             self.canvas.yview_scroll(delta * 3, 'units')
 
@@ -74,8 +74,12 @@ class CollectorView:
     NAV = [('capture', '采集'), ('replay', '本地复盘'), ('transfer', '回传分析'),
            ('calibration', '页面校准'), ('settings', '设置与空间')]
 
-    def __init__(self, root, *, keyframes, replay_enabled, data_directory, config, release_enabled):
+    def __init__(self, root, *, keyframes, replay_enabled, data_directory, config, release_enabled,
+                 research_enabled=False):
         self.root = root
+        self.NAV = list(type(self).NAV)
+        if research_enabled:
+            self.NAV += [('knowledge', '知识与分析'), ('feedback', '反馈实验')]
         setup_style(root)
         root.title('忘川对局簿 · ' + ('关键帧与本地复盘' if keyframes else '兼容采集模式'))
         width = min(1120, max(920, root.winfo_screenwidth() - 60))
@@ -137,6 +141,9 @@ class CollectorView:
         self._transfer(replay_enabled)
         self._calibration()
         self._settings(keyframes)
+        if research_enabled:
+            self.research_host = self.pages['knowledge'].body
+            self.feedback_host = self.pages['feedback'].body
         self.current = 'capture'
         self.show('capture')
         root.bind('<MouseWheel>', self.wheel)
@@ -279,4 +286,4 @@ class CollectorView:
                 text='容量不足时清理已回传且未被报告引用的旧截图')
             self.retention_box.pack(anchor='w')
         limits = self.section(body, '当前版本能力')
-        self.note(limits, '可用：关键帧采集、候选局浏览、本地报告、报告包和采集包导出。\n尚未接通：Windows 中文OCR、完整阵容 / 胜负识别、可靠退出局拆分、知识库和大模型在线推理。')
+        self.note(limits, '可用：关键帧采集、候选局浏览、本地报告、报告包和采集包导出。\n研究入口启用时，可导入已审核记录、审核文本知识并选择离线或自配模型分析。\n仍需人工核对：Windows 中文OCR、完整阵容 / 胜负识别及可靠退出局拆分。')

@@ -24,10 +24,12 @@ def open_folder(path: Path):
         subprocess.run(['xdg-open', str(path)], check=True)
 
 
-def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=None, keyframes=False):
+def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=None, keyframes=False,
+            research=None):
     root = tk.Tk()
     view = CollectorView(root, keyframes=keyframes, replay_enabled=bool(replay),
-                         data_directory=store.directory, config=config, release_enabled=store.release_acked())
+                         data_directory=store.directory, config=config, release_enabled=store.release_acked(),
+                         research_enabled=research is not None)
     messages, closing, jobs = queue.Queue(), threading.Event(), {}
     devices, export_sessions = [], []
     pages = list(LABELS)
@@ -177,6 +179,8 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
                                        state='normal' if enabled else 'disabled'))
         view.buttons['report-export'].configure(command=replay_panel.export)
 
+    research_panel = None
+
     def monitor():
         while not closing.is_set():
             try:
@@ -207,6 +211,8 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
                 widget.configure(state='disabled')
             if replay_panel:
                 replay_panel.disable()
+            if research_panel:
+                research_panel.disable()
             if not keyframes:
                 view.retention_box.configure(state='disabled')
 
@@ -300,6 +306,10 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
         root.after(150, poll)
 
     try:
+        if research is not None:
+            from wangchuan_research.gui import ResearchPanel
+            research_panel = ResearchPanel(root, view.research_host, view.feedback_host, research,
+                                           job, view.notice.set)
         monitor_thread = threading.Thread(target=monitor, name='collector-status', daemon=True)
         monitor_thread.start()
         sync.start()

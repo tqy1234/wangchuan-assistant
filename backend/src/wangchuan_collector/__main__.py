@@ -36,6 +36,7 @@ def main(argv=None) -> int:
     store = None
     replay_store = None
     replay_server = None
+    research = None
     try:
         adb = MuMuAdb()
         if args.discover:
@@ -89,10 +90,16 @@ def main(argv=None) -> int:
                     replay_store = ReplayStore(directory / "replay.sqlite3")
                     replay = LocalReplay(store, replay_store, directory)
                     replay_server = ReplayServer(replay, directory)
+                if keyframes:
+                    from wangchuan_research.workspace import ResearchWorkspace
+                    research = ResearchWorkspace(store.directory / 'research')
                 run_gui(store, adb, recorder, sync, config, replay=replay, replay_server=replay_server,
-                        keyframes=keyframes)
+                        keyframes=keyframes, research=research)
                 return 0
             finally:
+                # run_gui joins every outstanding job before returning, even on failure.
+                if research is not None:
+                    research.close()
                 if replay_server:
                     replay_server.stop()
                 if replay_store:

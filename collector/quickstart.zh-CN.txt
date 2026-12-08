@@ -45,7 +45,11 @@ queue.sqlite3 管采集/待传，replay.sqlite3 管候选局和报告，images �
 采集包：停止采集后选择会话导出，交给Mac主站“Windows接入”→“校验并导入采集包”，继续入库、识图与人审。导入不等于确认完整对局。
 Mac同步不是本地试用前提。同局域网/私有组网需要自动回传时，在Mac取得六位配对码，在“设置与空间”填写接收地址并配对。
 配对后会后台补传原图，不同步整个复盘数据库；未配置时不会上传图片。按用途选一种包即可，不必重复发两份。不要分享配对凭据。
-大模型接口仅预留，默认不配置模型、不调用在线推理；导出不代表已做战术分析。
+新版另有“知识与分析”“反馈实验”。不启动MuMu也可导入已审核 match-records JSON，选择案例运行离线事实/缺项检查；私人对局不随包分发。
+在来源页填标题、原文链接并粘贴文字，导入为待审核项，再到知识审核页批准/拒绝。嘉期UID1742446719已登记，蝴蝶君候选待核验，小红书按关键词登记；平台文字适配未配置时显示tool_unavailable，不会假装已采集。
+“模型与版本设置”留空时不调用在线模型。自配兼容Chat Completions地址（含/v1）、模型和密钥后显式分析；单次30秒、最多1800输出token，不自动重试。密钥不落盘，点击分析后清空。只发送所选事实投影和最多8条已审知识，不发送原图；远程模型效果尚未验收。
+反馈可以提出数据质量/复盘流程假设，评估后单独点击激活，支持回滚。胜率和策略收益仍未测量，不自动改胜负/机制。研究ZIP含Markdown和JSON上下文，不带原图或完整数据库，不能用于Mac采集包导入。
+研究数据在默认目录的research子目录；更新程序不会主动删库。未完成任务重启后标中断，不自动重发模型请求。
 
 六、反馈与版本
 
@@ -56,4 +60,5 @@ SHA256SUMS.txt 包含本包文件校验值。需要时可用PowerShell执行：
 Get-FileHash .\WangchuanCollector.exe -Algorithm SHA256
 
 项目：https://github.com/tqy1234/wangchuan-assistant
-试用PR：https://github.com/tqy1234/wangchuan-assistant/pull/8
+研究原型分支：https://github.com/tqy1234/wangchuan-assistant/tree/feat/knowledge-agent-prototype
+旧PR8试用包不包含本次研究模块，请核对本次Actions产物的source_commit。
