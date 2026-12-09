@@ -359,11 +359,33 @@ class KnowledgeStore:
         return claim['game_version'] in (game_version, 'unknown')
 
     @staticmethod
-    def _latest_document_ids(db) -> set[str]:
-        latest = {}
-        for row in db.execute('SELECT id, source_id, url FROM documents ORDER BY rowid'):
-            latest[(row['source_id'], row['url'])] = row['id']
-        return set(latest.values())
+    def _current_document_ids(db) -> set[str]:
+        """Documents whose claims are not superseded by a newer text revision.
+
+        Revision order is insertion order: record_document chains each new row
+        to the last row of the same (source_id, url) via previous_document_id,
+        so it matches the previous_document_id chain. published_at is free text
+        and is not used for ordering. Rows without readable text (restricted,
+        error, tool_unavailable, metadata_only) never replace a revision, and a
+        row that repeats an older text byte-for-byte keeps that text's claims.
+        """
+        chains = {}
+        for row in db.execute('SELECT id, source_id, url, text, status FROM documents ORDER BY rowid'):
+            if row['status'] == 'success' and row['text'].strip():
+                chains.setdefault((row['source_id'], row['url']), []).append(row)
+        current = set()
+        for rows in chains.values():
+            tip_text = rows[-1]['text']
+            current.update(row['id'] for row in rows if row['text'] == tip_text)
+        return current
+
+    @staticmethod
+    def _human_decision(db, claim_id):
+        """Last approve/reject made by a reviewer; derived system rows are skipped."""
+        row = db.execute("""SELECT approve FROM claim_reviews WHERE claim_id=?
+                            AND reviewer NOT LIKE 'system:%' ORDER BY rowid DESC LIMIT 1""",
+                         (claim_id,)).fetchone()
+        return None if row is None else bool(row['approve'])
 
     def _set_derived_status(self, db, claim_id, status, mode, game_version, conditions):
         db.execute('INSERT INTO claim_reviews VALUES (?,?,?,?,?,?,?,?)',
@@ -375,29 +397,30 @@ class KnowledgeStore:
         """Apply revision supersede and mechanic conflict before a snapshot.
 
         User reject decisions stay. Derived superseded/conflict labels are
-        recalculated from the current tip documents and approved mechanics.
+        recalculated from the current text revision and approved mechanics.
         """
-        latest_ids = self._latest_document_ids(db)
+        current_ids = self._current_document_ids(db)
         rows = [dict(r) for r in db.execute('SELECT * FROM claims ORDER BY rowid')]
         for claim in rows:
             if claim['status'] == 'rejected':
                 continue
-            if claim['document_id'] not in latest_ids:
+            if claim['document_id'] not in current_ids:
                 if claim['status'] != 'superseded':
                     self._set_derived_status(db, claim['id'], 'superseded', claim['mode'],
                                              claim['game_version'], claim['conditions'])
                     claim['status'] = 'superseded'
                 continue
             if claim['status'] == 'superseded':
-                # Tip revision restored eligibility; leave pending until re-reviewed.
-                db.execute('UPDATE claims SET status=? WHERE id=?', ('pending', claim['id']))
-                claim['status'] = 'pending'
+                # The document's text is current again: restore the last human decision.
+                restored = 'approved' if self._human_decision(db, claim['id']) else 'pending'
+                db.execute('UPDATE claims SET status=? WHERE id=?', (restored, claim['id']))
+                claim['status'] = restored
 
         rows = [dict(r) for r in db.execute(
             "SELECT * FROM claims WHERE status IN ('approved','conflict') ORDER BY rowid")]
         groups = {}
         for claim in rows:
-            if claim['kind'] != 'mechanic' or claim['document_id'] not in latest_ids:
+            if claim['kind'] != 'mechanic' or claim['document_id'] not in current_ids:
                 continue
             key = (claim['mode'], claim['game_version'], claim['conditions'],
                    _subject_key(claim['text']))
@@ -413,10 +436,8 @@ class KnowledgeStore:
                     self._set_derived_status(db, claim['id'], 'conflict', claim['mode'],
                                              claim['game_version'], claim['conditions'])
             elif claim['status'] == 'conflict' and claim['kind'] == 'mechanic':
-                db.execute('UPDATE claims SET status=? WHERE id=?', ('approved', claim['id']))
-                db.execute('INSERT INTO claim_reviews VALUES (?,?,?,?,?,?,?,?)',
-                           (uuid4().hex, claim['id'], 1, 'system:reconcile', claim['mode'],
-                            claim['game_version'], claim['conditions'], _now()))
+                restored = 'approved' if self._human_decision(db, claim['id']) else 'pending'
+                db.execute('UPDATE claims SET status=? WHERE id=?', (restored, claim['id']))
 
     @staticmethod
     def _merge_claims(claims: list[dict]) -> list[dict]:

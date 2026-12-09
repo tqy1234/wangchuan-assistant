@@ -361,6 +361,43 @@ class KnowledgeTests(unittest.TestCase):
 
 
 
+    def test_failed_or_metadata_reads_do_not_supersede_reviewed_mechanics(self):
+        url = 'https://example.test/resync'
+        document = self.store.record_document(self.source, '稿', url, 'X克制Y')
+        claim = self.store.add_claim(document, 'X克制Y', game_version='v1', conditions='对战时',
+                                     kind='mechanic')
+        self.store.review_claim(claim, True, 'reviewer', game_version='v1', conditions='对战时')
+        for status in ('restricted', 'error', 'tool_unavailable', 'metadata_only'):
+            self.store.record_document(self.source, '读取失败', url, '错误消息', status=status)
+        facts = self.facts(self.store.snapshot(game_version='v1'))
+        self.assertEqual(len(facts), 1)
+        self.assertTrue(facts[0].text.startswith('[已审核机制]'))
+        self.assertEqual(self.store.claims()[0]['status'], 'approved')
+
+    def test_repeated_older_text_keeps_its_claims_and_restores_human_approval(self):
+        url = 'https://example.test/repeat'
+        first = self.store.record_document(self.source, '标题一', url, 'X克制Y', published_at='1')
+        claim = self.store.add_claim(first, 'X克制Y', game_version='v1', conditions='对战时',
+                                     kind='mechanic')
+        self.store.review_claim(claim, True, 'reviewer', game_version='v1', conditions='对战时')
+        # Same text, new title: a new row, but not a new text revision.
+        repeat = self.store.record_document(self.source, '标题二', url, 'X克制Y', published_at='1')
+        self.assertNotEqual(first, repeat)
+        self.assertEqual(len(self.facts(self.store.snapshot(game_version='v1'))), 1)
+        # A real text change supersedes, and reverting to the old text restores the approval.
+        retraction = self.store.record_document(self.source, '标题三', url, '撤回，X不再克制Y',
+                                               published_at='2')
+        withdrawn = self.store.add_claim(retraction, '撤回，X不再克制Y', game_version='v1',
+                                         conditions='对战时', kind='mechanic')
+        self.store.review_claim(withdrawn, True, 'reviewer', game_version='v1', conditions='对战时')
+        facts = self.facts(self.store.snapshot(game_version='v1'))
+        self.assertEqual([f.text.split('\n')[-1] for f in facts], ['撤回，X不再克制Y'])
+        self.store.record_document(self.source, '标题一', url, 'X克制Y', published_at='3')
+        facts = self.facts(self.store.snapshot(game_version='v1'))
+        self.assertEqual([f.text.split('\n')[-1] for f in facts], ['X克制Y'])
+        statuses = {c['id']: c['status'] for c in self.store.claims()}
+        self.assertEqual((statuses[claim], statuses[withdrawn]), ('approved', 'superseded'))
+
 
 class SourceSyncTests(unittest.TestCase):
     def setUp(self):

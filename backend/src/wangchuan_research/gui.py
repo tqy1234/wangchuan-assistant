@@ -82,7 +82,6 @@ class ResearchPanel:
         self.version = tk.StringVar(root, value='unknown')
         self.analysis_version = tk.StringVar(root, value='unknown')
         self.conditions = tk.StringVar(root)
-        self.kind = tk.StringVar(root, value='opinion')
         self.title, self.url = tk.StringVar(root), tk.StringVar(root)
         self.endpoint, self.model, self.api_key = (tk.StringVar(root) for _ in range(3))
         self.state = tk.StringVar(root, value='正在读取研究工作区…')
@@ -189,12 +188,6 @@ class ResearchPanel:
         self.field(review, '适用模式', self.mode)
         self.field(review, '游戏版本', self.version)
         self.field(review, '适用条件', self.conditions)
-        kind_row = self.row(review)
-        ttk.Label(kind_row, text='条目类型').pack(side='left')
-        kind_box = ttk.Combobox(kind_row, textvariable=self.kind, values=('opinion', 'mechanic'),
-                                state='readonly', width=12)
-        kind_box.pack(side='left', padx=(8, 0))
-        self.inputs.append(kind_box)
         row = self.row(review)
         self.button(row, 'approve', '批准所选项', lambda: self.review(True))
         self.button(row, 'approve-mechanic', '标为机制并批准', lambda: self.review(True, kind='mechanic'))
@@ -368,8 +361,6 @@ class ResearchPanel:
             self.mode.set(claim.get('mode', 'target'))
             self.version.set(claim.get('game_version', 'unknown'))
             self.conditions.set(claim.get('conditions', ''))
-            self.kind.set(claim.get('kind', 'opinion') if claim.get('kind') in ('opinion', 'mechanic')
-                          else 'opinion')
         self._buttons_state()
 
     def select_case(self, _event=None):
@@ -449,13 +440,14 @@ class ResearchPanel:
         if source:
             self.submit('同步来源', lambda: self.workspace.sync_source(source))
 
-    def review(self, approve):
+    def review(self, approve, kind=None):
+        """Record a review. kind=None keeps the claim's type; 'mechanic' marks it as a hard rule."""
         claim = self.selected(self.claim_tree)
         args = (self.reviewer.get().strip(), self.mode.get().strip() or 'target',
                 self.version.get().strip() or 'unknown', self.conditions.get().strip())
         if claim and self.require_reviewer(args[0]):
             self.submit('审核摘录', lambda: self.workspace.review(claim, approve, args[0],
-                        mode=args[1], game_version=args[2], conditions=args[3]))
+                        mode=args[1], game_version=args[2], conditions=args[3], kind=kind))
 
     def toggle_model_options(self):
         if self.model_options.winfo_manager():
