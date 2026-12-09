@@ -19,6 +19,8 @@ MAX_FACTS = 8
 _UNSPECIFIED = frozenset(('', 'unknown', 'all', '*', '未知', '不限'))
 DOCUMENT_STATUSES = frozenset(('success', 'metadata_only', 'restricted',
                                'tool_unavailable', 'error'))
+CLAIM_STATUSES = frozenset(('pending', 'approved', 'rejected', 'superseded', 'conflict'))
+_NEGATION_MARKERS = ('撤回，', '撤回,', '撤回：', '撤回:', '撤回', '不再', '并不')
 
 
 def _now() -> str:
@@ -33,6 +35,14 @@ def _required(value: str, field: str) -> str:
 
 def _known(value: str) -> bool:
     return value.strip().casefold() not in _UNSPECIFIED
+
+
+def _subject_key(text: str) -> str:
+    """Collapse affirmations and soft retractions onto one contradiction key."""
+    value = text.strip().casefold()
+    for marker in _NEGATION_MARKERS:
+        value = value.replace(marker.casefold(), '')
+    return re.sub(r'[\s\W_]+', '', value, flags=re.UNICODE)
 
 
 def _hash(value) -> str:
@@ -307,62 +317,161 @@ class KnowledgeStore:
         return rows
 
     def claims(self, status=None) -> list[dict]:
-        if status not in (None, 'pending', 'approved', 'rejected'):
+        if status not in (None, *CLAIM_STATUSES):
             raise ValueError('unsupported claim status')
         with self._transaction() as db:
             return self._claims(db, status)
 
     def review_claim(self, claim_id, approve, reviewer, mode='target',
-                     game_version='unknown', conditions=None) -> None:
+                     game_version='unknown', conditions=None, kind=None) -> None:
         reviewer = _required(reviewer, 'reviewer')
         mode, game_version = _required(mode, 'mode'), _required(game_version, 'game_version')
         if type(approve) is not bool:
             raise ValueError('approve must be boolean')
         if conditions is not None and not isinstance(conditions, str):
             raise ValueError('conditions must be text or None')
+        if kind is not None and kind not in ('opinion', 'mechanic'):
+            raise ValueError('kind must be opinion or mechanic')
         with self._transaction() as db:
             claim = db.execute('SELECT * FROM claims WHERE id=?', (claim_id,)).fetchone()
             if claim is None:
                 raise KeyError(claim_id)
             conditions = claim['conditions'] if conditions is None else conditions
+            kind_value = claim['kind'] if kind is None else kind
             db.execute('INSERT INTO claim_reviews VALUES (?,?,?,?,?,?,?,?)',
                        (uuid4().hex, claim_id, int(approve), reviewer, mode,
                         game_version, conditions, _now()))
-            db.execute('''UPDATE claims SET status=?, mode=?, game_version=?, conditions=?
+            db.execute('''UPDATE claims SET status=?, mode=?, game_version=?, conditions=?, kind=?
                           WHERE id=?''',
                        ('approved' if approve else 'rejected', mode, game_version,
-                        conditions, claim_id))
+                        conditions, kind_value, claim_id))
 
     @staticmethod
     def _eligible(claim, mode, game_version):
+        if claim['status'] != 'approved':
+            return False
         if claim['mode'] not in (mode, 'all'):
             return False
         if claim['kind'] == 'mechanic':
+            # Unknown/blank conditions never become default hard constraints.
             return (_known(mode) and _known(game_version) and _known(claim['conditions'])
                     and claim['mode'] == mode and claim['game_version'] == game_version)
         return claim['game_version'] in (game_version, 'unknown')
 
+    @staticmethod
+    def _latest_document_ids(db) -> set[str]:
+        latest = {}
+        for row in db.execute('SELECT id, source_id, url FROM documents ORDER BY rowid'):
+            latest[(row['source_id'], row['url'])] = row['id']
+        return set(latest.values())
+
+    def _set_derived_status(self, db, claim_id, status, mode, game_version, conditions):
+        db.execute('INSERT INTO claim_reviews VALUES (?,?,?,?,?,?,?,?)',
+                   (uuid4().hex, claim_id, 0, f'system:{status}', mode, game_version,
+                    conditions, _now()))
+        db.execute('UPDATE claims SET status=? WHERE id=?', (status, claim_id))
+
+    def _reconcile_derived_statuses(self, db) -> None:
+        """Apply revision supersede and mechanic conflict before a snapshot.
+
+        User reject decisions stay. Derived superseded/conflict labels are
+        recalculated from the current tip documents and approved mechanics.
+        """
+        latest_ids = self._latest_document_ids(db)
+        rows = [dict(r) for r in db.execute('SELECT * FROM claims ORDER BY rowid')]
+        for claim in rows:
+            if claim['status'] == 'rejected':
+                continue
+            if claim['document_id'] not in latest_ids:
+                if claim['status'] != 'superseded':
+                    self._set_derived_status(db, claim['id'], 'superseded', claim['mode'],
+                                             claim['game_version'], claim['conditions'])
+                    claim['status'] = 'superseded'
+                continue
+            if claim['status'] == 'superseded':
+                # Tip revision restored eligibility; leave pending until re-reviewed.
+                db.execute('UPDATE claims SET status=? WHERE id=?', ('pending', claim['id']))
+                claim['status'] = 'pending'
+
+        rows = [dict(r) for r in db.execute(
+            "SELECT * FROM claims WHERE status IN ('approved','conflict') ORDER BY rowid")]
+        groups = {}
+        for claim in rows:
+            if claim['kind'] != 'mechanic' or claim['document_id'] not in latest_ids:
+                continue
+            key = (claim['mode'], claim['game_version'], claim['conditions'],
+                   _subject_key(claim['text']))
+            groups.setdefault(key, []).append(claim)
+        conflict_ids = set()
+        for members in groups.values():
+            distinct = {m['text'].strip() for m in members}
+            if len(distinct) > 1:
+                conflict_ids.update(m['id'] for m in members)
+        for claim in rows:
+            if claim['id'] in conflict_ids:
+                if claim['status'] != 'conflict':
+                    self._set_derived_status(db, claim['id'], 'conflict', claim['mode'],
+                                             claim['game_version'], claim['conditions'])
+            elif claim['status'] == 'conflict' and claim['kind'] == 'mechanic':
+                db.execute('UPDATE claims SET status=? WHERE id=?', ('approved', claim['id']))
+                db.execute('INSERT INTO claim_reviews VALUES (?,?,?,?,?,?,?,?)',
+                           (uuid4().hex, claim['id'], 1, 'system:reconcile', claim['mode'],
+                            claim['game_version'], claim['conditions'], _now()))
+
+    @staticmethod
+    def _merge_claims(claims: list[dict]) -> list[dict]:
+        """Merge identical propositions across sources; keep every provenance URL."""
+        merged = []
+        index = {}
+        for claim in claims:
+            key = (claim['text'], claim['mode'], claim['game_version'],
+                   claim['conditions'], claim['kind'])
+            if key not in index:
+                item = dict(claim)
+                item['source_urls'] = [claim['source_url']]
+                item['source_titles'] = [claim['source_title']]
+                item['merged_ids'] = [claim['id']]
+                index[key] = len(merged)
+                merged.append(item)
+                continue
+            item = merged[index[key]]
+            item['merged_ids'].append(claim['id'])
+            if claim['source_url'] not in item['source_urls']:
+                item['source_urls'].append(claim['source_url'])
+                item['source_titles'].append(claim['source_title'])
+        return merged
+
     def snapshot(self, mode='target', game_version='unknown') -> str:
         mode, game_version = _required(mode, 'mode'), _required(game_version, 'game_version')
         with self._transaction() as db:
+            self._reconcile_derived_statuses(db)
             claims = [c for c in self._claims(db, 'approved')
                       if self._eligible(c, mode, game_version)]
+            claims = self._merge_claims(claims)
             snapshot_id = 'knowledge_' + _hash([mode, game_version, [
-                {k: c[k] for k in ('id', 'text', 'source_url', 'source_title', 'mode', 'game_version', 'conditions', 'kind')}
+                {k: c[k] for k in ('id', 'text', 'source_url', 'source_title', 'mode',
+                                   'game_version', 'conditions', 'kind')} |
+                {'source_urls': c['source_urls'], 'merged_ids': c['merged_ids']}
                 for c in claims]])
             if db.execute('SELECT 1 FROM snapshots WHERE snapshot_id=?', (snapshot_id,)).fetchone():
                 return snapshot_id
             db.execute('INSERT INTO snapshots VALUES (?,?,?,?,?)',
                        (snapshot_id, _now(), len(claims), mode, game_version))
             for position, claim in enumerate(claims):
-                # The contract has no kind/conditions fields, so carry them in text.
+                # Conflict/superseded/unknown-condition mechanics never reach here.
                 if claim['kind'] == 'opinion':
                     warning = ('；版本未知，适用性待核对' if claim['game_version'] == 'unknown' else '')
                     prefix = f"[观点提示；非机制硬规则{warning}]"
                 else:
                     prefix = '[已审核机制]'
+                body = claim['text']
+                if len(claim['source_urls']) > 1:
+                    provenance = '；'.join(
+                        f"{title}（{url}）"
+                        for title, url in zip(claim['source_titles'], claim['source_urls']))
+                    body = f"{body}\n出处：{provenance}"
                 text = (f"{prefix} 模式={claim['mode']}；版本={claim['game_version']}；"
-                        f"条件={claim['conditions'] or '未注明，需人工判断适用性'}\n{claim['text']}")
+                        f"条件={claim['conditions'] or '未注明，需人工判断适用性'}\n{body}")
                 db.execute('INSERT INTO snapshot_facts VALUES (?,?,?,?,?,?,?,?,?,?)',
                            (snapshot_id, position, claim['id'], text, claim['source_url'],
                             claim['source_title'], claim['mode'], claim['game_version'],

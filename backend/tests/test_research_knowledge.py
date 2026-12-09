@@ -283,6 +283,84 @@ class KnowledgeTests(unittest.TestCase):
                 self.store.add_claim(document, **kwargs)
         self.assertEqual(self.store.claims(), [])
 
+    def test_revision_supersede_excludes_old_mechanic_hard_rules(self):
+        url = 'https://example.test/counter'
+        old = self.store.record_document(self.source, '旧稿', url, 'X克制Y')
+        new = self.store.record_document(self.source, '新稿', url, '撤回，X不再克制Y')
+        self.assertEqual(self.store.documents()[1]['previous_document_id'], old)
+        old_claim = self.store.add_claim(old, 'X克制Y', mode='target', game_version='v1',
+                                         conditions='对战时', kind='mechanic')
+        new_claim = self.store.add_claim(new, '撤回，X不再克制Y', mode='target', game_version='v1',
+                                         conditions='对战时', kind='mechanic')
+        self.store.review_claim(old_claim, True, 'reviewer', mode='target', game_version='v1',
+                                conditions='对战时')
+        self.store.review_claim(new_claim, True, 'reviewer', mode='target', game_version='v1',
+                                conditions='对战时')
+        for extracted in self.store.extract_claims(old):
+            self.store.review_claim(extracted['id'], True, 'reviewer', mode='target',
+                                    game_version='v1', conditions='对战时')
+        snapshot = self.store.snapshot(mode='target', game_version='v1')
+        facts = self.facts(snapshot)
+        hard = [f.text for f in facts if f.text.startswith('[已审核机制]')]
+        soft = [f.text for f in facts if f.text.startswith('[观点提示')]
+        self.assertEqual(len(hard), 1)
+        self.assertIn('撤回，X不再克制Y', hard[0])
+        self.assertTrue(all('X克制Y' not in text or '不再' in text for text in hard))
+        self.assertTrue(all('X克制Y' not in text or '不再' in text for text in soft))
+        statuses = {c['id']: c['status'] for c in self.store.claims()}
+        self.assertEqual(statuses[old_claim], 'superseded')
+        self.assertEqual(statuses[new_claim], 'approved')
+        self.assertTrue(all(c['status'] == 'superseded'
+                            for c in self.store.claims() if c['document_id'] == old))
+
+    def test_conflicting_mechanics_from_live_sources_are_not_hard_rules(self):
+        first = self.store.record_document(self.source, '来源甲', 'https://example.test/a', 'X克制Y')
+        second = self.store.record_document(self.source, '来源乙', 'https://example.test/b',
+                                           '撤回，X不再克制Y')
+        left = self.store.add_claim(first, 'X克制Y', game_version='v1', conditions='对战时',
+                                    kind='mechanic')
+        right = self.store.add_claim(second, '撤回，X不再克制Y', game_version='v1',
+                                     conditions='对战时', kind='mechanic')
+        self.store.review_claim(left, True, 'reviewer', game_version='v1', conditions='对战时')
+        self.store.review_claim(right, True, 'reviewer', game_version='v1', conditions='对战时')
+        snapshot = self.store.snapshot(game_version='v1')
+        self.assertEqual(self.facts(snapshot), [])
+        statuses = {c['id']: c['status'] for c in self.store.claims()}
+        self.assertEqual(statuses[left], 'conflict')
+        self.assertEqual(statuses[right], 'conflict')
+
+    def test_identical_opinions_merge_provenance_across_sources(self):
+        first = self.store.record_document(self.source, '甲文', 'https://example.test/op-a',
+                                           '示例阵容需要结合条件判断。')
+        second = self.store.record_document(self.source, '乙文', 'https://example.test/op-b',
+                                           '示例阵容需要结合条件判断。')
+        text = '同一观点应合并出处'
+        left = self.store.add_claim(first, text, game_version='v1')
+        right = self.store.add_claim(second, text, game_version='v1')
+        self.store.review_claim(left, True, 'reviewer', game_version='v1')
+        self.store.review_claim(right, True, 'reviewer', game_version='v1')
+        snapshot = self.store.snapshot(game_version='v1')
+        facts = self.facts(snapshot)
+        self.assertEqual(len(facts), 1)
+        self.assertIn('出处：', facts[0].text)
+        self.assertIn('https://example.test/op-a', facts[0].text)
+        self.assertIn('https://example.test/op-b', facts[0].text)
+        self.assertIn('非机制硬规则', facts[0].text)
+
+    def test_review_can_promote_opinion_to_mechanic(self):
+        document = self.document('可标为机制的摘录')
+        claim = self.store.add_claim(document, '可标为机制的摘录', kind='opinion')
+        self.store.review_claim(claim, True, 'reviewer', mode='target', game_version='v1',
+                                conditions='仅示例条件成立时', kind='mechanic')
+        row = self.store.claims()[0]
+        self.assertEqual(row['kind'], 'mechanic')
+        self.assertEqual(row['status'], 'approved')
+        facts = self.facts(self.store.snapshot(game_version='v1'))
+        self.assertEqual(len(facts), 1)
+        self.assertTrue(facts[0].text.startswith('[已审核机制]'))
+
+
+
 
 class SourceSyncTests(unittest.TestCase):
     def setUp(self):

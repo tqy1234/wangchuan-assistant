@@ -46,7 +46,8 @@ class FakeWorkspace:
     def import_text(self, source, title, url, text, published_at=None):
         self.call('import_text', source, title, url, text)
         self.claims = [dict(id='claim-1', text=text, summary=text, source_title=title,
-                            source_url=url, status='pending', mode='target', game_version='unknown', conditions='', reviews=[])]
+                            source_url=url, status='pending', mode='target', game_version='unknown',
+                            conditions='', kind='opinion', reviews=[])]
         return dict(status='success')
 
     def sync_source(self, source):
@@ -56,6 +57,8 @@ class FakeWorkspace:
     def review(self, claim, approve, reviewer, **options):
         self.call('review', claim, approve, reviewer, options)
         self.claims[0]['status'] = 'approved' if approve else 'rejected'
+        if options.get('kind') in ('opinion', 'mechanic'):
+            self.claims[0]['kind'] = options['kind']
         self.analysis = None
         return dict(status='success')
 
@@ -224,6 +227,9 @@ class ResearchGuiTests(unittest.TestCase):
         panel.claim_tree.selection_set('claim-1')
         self.root.update()
         self.click('approve')
+        self.assertEqual(self.workspace.claims[0]['status'], 'approved')
+        self.click('approve-mechanic')
+        self.assertEqual(self.workspace.claims[0]['kind'], 'mechanic')
         self.assertEqual(self.workspace.claims[0]['status'], 'approved')
         self.click('reject')
         self.assertEqual(self.workspace.claims[0]['status'], 'rejected')

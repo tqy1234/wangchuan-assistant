@@ -120,12 +120,14 @@ class ResearchWorkspace:
     def sync_source(self, source_id):
         return self._task('sync_source', [source_id], lambda: self.sources.sync(source_id))
 
-    def review(self, claim_id, approve, reviewer, mode='target', game_version='unknown', conditions=''):
+    def review(self, claim_id, approve, reviewer, mode='target', game_version='unknown',
+               conditions='', kind=None):
         def work():
             with self._state_lock:
-                self.knowledge.review_claim(claim_id, approve, reviewer, mode, game_version, conditions)
+                self.knowledge.review_claim(claim_id, approve, reviewer, mode, game_version,
+                                           conditions, kind=kind)
                 return {'claim_id': claim_id, 'status': 'approved' if approve else 'rejected',
-                        'knowledge_version': self._version()}
+                        'kind': kind, 'knowledge_version': self._version()}
         return self._task('review', [], work)
 
     def _report(self, case_id):

@@ -13,6 +13,7 @@ from tkinter import filedialog, ttk
 
 LABELS = {
     'pending': '待审核', 'approved': '已批准', 'rejected': '已拒绝',
+    'superseded': '已取代', 'conflict': '冲突',
     'proposed': '待评估', 'evaluated': '已评估', 'active': '已激活',
     'inactive': '未激活', 'rolled_back': '已回滚', 'unknown': '未知',
     'tool_unavailable': 'tool_unavailable（未连接文字读取工具）',
@@ -81,6 +82,7 @@ class ResearchPanel:
         self.version = tk.StringVar(root, value='unknown')
         self.analysis_version = tk.StringVar(root, value='unknown')
         self.conditions = tk.StringVar(root)
+        self.kind = tk.StringVar(root, value='opinion')
         self.title, self.url = tk.StringVar(root), tk.StringVar(root)
         self.endpoint, self.model, self.api_key = (tk.StringVar(root) for _ in range(3))
         self.state = tk.StringVar(root, value='正在读取研究工作区…')
@@ -187,8 +189,15 @@ class ResearchPanel:
         self.field(review, '适用模式', self.mode)
         self.field(review, '游戏版本', self.version)
         self.field(review, '适用条件', self.conditions)
+        kind_row = self.row(review)
+        ttk.Label(kind_row, text='条目类型').pack(side='left')
+        kind_box = ttk.Combobox(kind_row, textvariable=self.kind, values=('opinion', 'mechanic'),
+                                state='readonly', width=12)
+        kind_box.pack(side='left', padx=(8, 0))
+        self.inputs.append(kind_box)
         row = self.row(review)
         self.button(row, 'approve', '批准所选项', lambda: self.review(True))
+        self.button(row, 'approve-mechanic', '标为机制并批准', lambda: self.review(True, kind='mechanic'))
         self.button(row, 'reject', '拒绝所选项', lambda: self.review(False))
         cases = self.section(self.case_tab, '案例与分析', '只导入 match-records JSON 中已核对的事实。缺项、未知项与图片可用性仍需确认。')
         self.case_tree = self.table(cases, [('match', '对局'), ('revision', '版本'), ('missing', '待补项数')])
@@ -359,6 +368,8 @@ class ResearchPanel:
             self.mode.set(claim.get('mode', 'target'))
             self.version.set(claim.get('game_version', 'unknown'))
             self.conditions.set(claim.get('conditions', ''))
+            self.kind.set(claim.get('kind', 'opinion') if claim.get('kind') in ('opinion', 'mechanic')
+                          else 'opinion')
         self._buttons_state()
 
     def select_case(self, _event=None):
@@ -405,7 +416,8 @@ class ResearchPanel:
         if not hasattr(self, 'policy_tree'):
             return
         policy = next((p for p in self.snapshot.get('policies', []) if p['id'] == self.selected(self.policy_tree)), None)
-        allowed = {'approve': bool(self.selected(self.claim_tree)), 'reject': bool(self.selected(self.claim_tree)),
+        selected_claim = bool(self.selected(self.claim_tree))
+        allowed = {'approve': selected_claim, 'approve-mechanic': selected_claim, 'reject': selected_claim,
                    'analyze': bool(self.case_id), 'export': bool(self.case_id),
                    'feedback': bool(self.case_id and self.detail and self.detail.get('analysis')),
                    'sync': bool(self.source_id()), 'import-text': bool(self.source_id()),
