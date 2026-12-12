@@ -8,6 +8,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'backend/src'))
 
 from copy import deepcopy
+from contextlib import closing
 import hashlib
 import http.client
 import json
@@ -324,7 +325,7 @@ class OutcomeTest(OutcomeFixture):
         legacy['revision'] = 1
         legacy['content_sha256'] = digest(legacy)
         self.repository.close()
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             db.execute('DROP TABLE human_result_events')
             db.execute('DROP TABLE human_result_actions')
             db.execute('UPDATE replay_meta SET version=1')
@@ -342,13 +343,13 @@ class OutcomeTest(OutcomeFixture):
         self.assertEqual(self.report()['revision'], 2)
         self.assertTrue(self.local.set_outcome(self.action('loss'))[1])
         self.repository.close()
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             db.execute('UPDATE replay_meta SET version=999')
         try:
             with self.assertRaisesRegex(ValueError, 'unsupported'):
                 ReplayStore(self.path)
         finally:
-            with sqlite3.connect(self.path) as db:
+            with closing(sqlite3.connect(self.path)) as db, db:
                 db.execute('UPDATE replay_meta SET version=2')
             self.repository = ReplayStore(self.path)
 
