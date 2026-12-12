@@ -15,7 +15,7 @@ class OfflineProvider:
         claims = []
         for match in context['matches']:
             outcome = match['result']
-            value = outcome.get('value') if outcome.get('status') == 'confirmed' else None
+            value = outcome.get('value') if outcome.get('status') in ('confirmed', 'human_reported') else None
             text = f"离线事实检查：结果={value or '未知'}；我方阵容{len(match['lineup']['our'])}人，对方{len(match['lineup']['opponent'])}人。"
             if outcome.get('origin') == 'human_reported' or outcome.get('manual_input'):
                 text += '胜负来自人工填报，不能视为结果图证实。'

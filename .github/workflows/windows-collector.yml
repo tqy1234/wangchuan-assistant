@@ -25,6 +25,8 @@ jobs:
       - run: python -I tests/collector/test_keyframe_recorder.py
       - run: python -I tests/collector/test_local_replay.py
       - run: python -I tests/collector/test_page_anchors.py
+      - run: python -I tests/collector/test_manual_outcomes.py
+      - run: python -I tests/collector/test_media_previews.py
       - run: python -I tests/environment/test_windows_launchers.py
       - run: python -I tests/collector/test_collector_gui.py
       - run: python -I backend/tests/test_replay_analysis.py

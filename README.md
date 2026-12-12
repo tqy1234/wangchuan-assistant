@@ -22,7 +22,11 @@ python3 start.py --no-install --no-build --receiver-host 你的Mac局域网IP
 
 新版原生窗口采用七个导航页：采集、本地复盘、知识与分析、反馈实验、回传分析、页面校准、设置与空间。无MuMu时可直接使用知识与历史案例工作区。在采集页发现/选择设备并开始；顶部“停止采集”在各页都可使用。本地复盘页选择会话后“打开所选报告”，用本机浏览器查看；“导出报告包”包含HTML、Markdown、JSON、分析上下文及来源图片。后台约2秒检查持久队列，页面约5秒刷新；这些间隔不是已验证端到端延迟。停止采集会先转正末帧，再完成报告刷新；重启可读取既有报告。网页只监听随机本机端口，没有启动采集/控制ADB的HTTP接口。
 
-当前实际能力是页面候选分段、关键图浏览、证据/缺项检查和报告导出；中文OCR、玩家/名士提取、自动胜负和可靠退出局拆分尚未接通。所有人物、阵容和结果未知时保持未知。页面提示不是事实确认，候选局可能串局或漏局。BP变化候选不等于锁定事件，也不能保证完整逐手BP。
+当前实际能力是页面候选分段、关键图浏览、证据/缺项检查、人工胜负和报告导出；中文OCR、玩家/名士自动提取、自动胜负和可靠退出局拆分尚未接通。在线报告每张候选局卡可点“胜／负／仍未知”，以你操控的一方为准。保存后只改该候选局结果，标明人工来源；未点击仍未知，“仍未知”可清除原补录。缺少结果截图的提示会保留，补录不代表阵容或边界已确认。来源变化会提示重新核对，旧页冲突需刷新后再保存。页面提示不是事实确认，BP变化候选不等于锁定事件。
+
+人工输入追加保存在replay.sqlite3的事件表，重建、关闭重开和报告ZIP均保留。报告库自动从schema 1升级到2；更新前先正常关闭旧程序并保留数据备份，升级后不要用旧EXE接管同一报告库。导出的离线HTML只读，需要改结果时回到工作台打开在线本地报告；PNG-only采集包和自动图片回传尚不携带人工结果，带回Mac分析请导出报告包。
+
+在线卡片使用640×360以内的JPEG派生预览，点图仍打开原始PNG；原图和上传SHA不变。reports/previews为可重建缓存，JPEG合计预算64MiB、同时只解码一张原图；它不等于整个进程内存上限，也不降低PNG回传体积。
 
 需要Mac同步时，在Mac网页“Windows接入”生成六位配对码（5分钟有效，同来源输错5次暂拒15分钟），再在采集器填写接收地址和配对码。未配对也能开始本地采集与复盘。多开时设备列表用MuMu窗口名区分；配对凭据只保存在本机数据目录，可在Mac撤销。
 
@@ -45,13 +49,13 @@ python start_collector.py --report 会话UUID 本地复盘.zip
 python start_collector.py --export 会话UUID Mac采集包.zip
 ```
 
-CLI导出/同步前关闭GUI，同一数据目录只允许一个客户端。本次PR测试分支为 `feat/windows-local-replay`，已整合main的六位配对及Mac启动恢复；测试前正常停止并关闭旧采集器。已有源码改动先提交或另存，再在PowerShell的项目目录执行：
+CLI导出/同步前关闭GUI，同一数据目录只允许一个客户端。当前人工胜负与缩略预览测试分支为 `feat/knowledge-agent-prototype`（PR17），包含PR8采集基线及后续工作台；PR8旧包不含这次功能。测试前正常停止并关闭旧采集器。已有源码改动先提交或另存，再在PowerShell的项目目录执行：
 
 ```powershell
 git status --short
 git fetch origin
-git switch feat/windows-local-replay
-git pull --ff-only origin feat/windows-local-replay
+git switch feat/knowledge-agent-prototype
+git pull --ff-only origin feat/knowledge-agent-prototype
 git log -1 --oneline
 .\start-collector-windows.cmd
 ```
@@ -62,7 +66,7 @@ git log -1 --oneline
 
 `Build Windows collector` 支持本PR触发构建，加入关键帧与本地复盘测试；成功后下载本次run的 `WangchuanCollector-windows-x64` Artifact，解压一次即可双击EXE，无需安装Python/Node。包内含“开始使用.txt”“测试反馈模板.txt”、build-info.json和逐文件SHA256SUMS.txt。GitHub下载Artifact可能需要登录，下载后可将ZIP直接转交测试者，对方不需要配置GitHub或源码环境。核对包内build-info.json的source_commit与本PR最新head一致；源码同步不依赖等到EXE产出。工作流存在或本地测试通过，不等于Windows构建已成功，以Actions实际结果为准。
 
-短测通过后，再跑2–3个新会话8–12局及2–3小时MuMu长跑，反馈页面覆盖、实际图片数/字节、候选串局、停止重启、Mac离线/恢复和导出情况；当前不保证自动区分BP退出或完整逐手。测试完成、审查CI后，再明确确认本PR是否合并。
+2026-12-12的bdb668d实测已连续136.6分钟、20个候选局，82图约316.2MiB（42BP、20对决、20战斗）；每局2–5图，20局都缺结果页。Mac实际收到82图且SHA全部通过。关键帧数量已基本达成用户目标，不等于胜负、阵容与完整BP事实齐全。新包可先用这个已保存会话验证人工胜负：找一局已知结果的卡片保存、修正、清除，重启确认，再导出核对人工来源及缺结果图提示。断网恢复、满预算和新增存储策略另作针对性实测，不重复把已完成的关键帧长跑当作未开展。合并仍需明确确认。
 
 知识库与推理开发接口位于 `wangchuan_replay.analysis` 包，分开定义契约、上下文、校验和调用；原有导入名称保留。`LocalReplay.analysis` 是统一服务入口，先准备并登记上下文，再显式调用提供方及保存派生结果。知识只接受已审且版本匹配的事实，绑定报告/知识/卡池版本；新报告使旧结果不再作为当前分析。默认不配置模型，不会在采集或报告刷新时调用模型。
 

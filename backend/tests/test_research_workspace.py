@@ -104,6 +104,16 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(self.workspace.reports.analysis_history(report['session_id'])[0]['report_stale'])
         self.assertNotEqual(self.workspace.analyze_case(self.cid)['context_sha256'], first['context_sha256'])
 
+    def test_collector_manual_result_is_preserved_in_offline_analysis(self):
+        from wangchuan_research.providers import OfflineProvider
+        context = self.workspace._context(self.cid, self.workspace._version())
+        context['matches'][0]['result'].update(status='human_reported', value='loss',
+                                              origin='human_reported', manual_input=True, source=None)
+        result = OfflineProvider().analyze(context, [], request_id='synthetic')
+        self.assertIn('结果=loss', result['claims'][0]['text'])
+        self.assertIn('人工填报', result['claims'][0]['text'])
+        self.assertFalse(result['model_used'])
+
     def test_missing_tool_and_failed_job_are_not_success(self):
         w = self.workspace
         result = w.sync_source(w.source_ids['jiaqi'])

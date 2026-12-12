@@ -9,6 +9,9 @@ import sqlite3
 import threading
 from pathlib import Path
 from wangchuan_replay.records import VERSION, digest, project_session
+from wangchuan_replay.human_results import (StaleOutcome, apply_history, source_fingerprint,
+                                          validate_action)
+from datetime import datetime, timezone
 
 
 class ReplayStore:
@@ -36,38 +39,129 @@ class ReplayStore:
                 body TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS analysis_context_lookup ON analysis_contexts(session_id, report_sha, knowledge_version);
         ''')
-        if self.db.execute('SELECT version FROM replay_meta').fetchone()[0] != 1:
+        if self.db.execute('SELECT version FROM replay_meta').fetchone()[0] not in (1, 2):
             self.db.close()
             raise ValueError('unsupported replay database version')
+        # Durable human inputs are independent of rebuildable frame projections.
+        self.db.executescript('''
+            CREATE TABLE IF NOT EXISTS human_result_events(
+                event_id INTEGER PRIMARY KEY AUTOINCREMENT, action_id TEXT UNIQUE NOT NULL,
+                session_id TEXT NOT NULL, record_key TEXT NOT NULL, source_fingerprint TEXT NOT NULL,
+                outcome TEXT NOT NULL, event_type TEXT NOT NULL, actor TEXT NOT NULL,
+                created_at TEXT NOT NULL, request_sha TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS human_result_actions(action_id TEXT PRIMARY KEY, request_sha TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS human_result_lookup
+                ON human_result_events(session_id, record_key, event_id);
+            UPDATE replay_meta SET version=2;
+        ''')
 
     def close(self):
         with self.lock:
             self.db.close()
 
+    def _events(self, session_id, record_key):
+        rows = self.db.execute('''SELECT event_id,action_id,source_fingerprint,outcome,event_type,
+            actor,created_at FROM human_result_events WHERE session_id=? AND record_key=? ORDER BY event_id''',
+            (session_id, record_key)).fetchall()
+        return [dict(row) for row in rows]
+
+    def _append_event(self, session_id, record_key, fingerprint, outcome, action_id, request_sha,
+                      event_type='input'):
+        self.db.execute('INSERT INTO human_result_events VALUES (NULL,?,?,?,?,?,?,?,?,?)',
+            (action_id, session_id, record_key, fingerprint, outcome, event_type,
+             'local_browser_user' if event_type == 'input' else 'source_rebuild',
+             datetime.now(timezone.utc).isoformat(), request_sha))
+
+    def _save_report(self, report, input_sha, prior):
+        # Hash the unsigned content, so identical rebuilds do not advance record revisions.
+        for record in report['records']:
+            record.pop('revision', None)
+            record.pop('content_sha256', None)
+            sha = digest(record)
+            old = self.db.execute('SELECT revision,content_sha FROM match_records WHERE record_key=?',
+                                  (record['record_key'],)).fetchone()
+            record['revision'] = old['revision'] + int(old['content_sha'] != sha) if old else 1
+            record['content_sha256'] = sha
+            self.db.execute('INSERT OR REPLACE INTO match_records VALUES (?,?,?,?,?)',
+                (record['record_key'], report['session_id'], record['revision'], sha,
+                 json.dumps(record, ensure_ascii=False)))
+        keys = {r['record_key'] for r in report['records']}
+        for row in self.db.execute('SELECT record_key FROM match_records WHERE session_id=?',
+                                   (report['session_id'],)).fetchall():
+            if row['record_key'] not in keys:
+                self.db.execute('DELETE FROM match_records WHERE record_key=?', (row['record_key'],))
+        report['revision'] = prior['revision'] + 1 if prior else 1
+        report.pop('content_sha256', None)
+        report['content_sha256'] = digest(report)
+        self.db.execute('INSERT OR REPLACE INTO reports VALUES (?,?,?,?,?)',
+            (report['session_id'], report['revision'], input_sha, report['content_sha256'],
+             json.dumps(report, ensure_ascii=False)))
+        self.db.execute('INSERT INTO report_revisions VALUES (?,?,?)',
+                        (report['session_id'], report['revision'], report['content_sha256']))
+
     def update(self, session, frames):
-        input_sha = digest([VERSION, session, frames])
-        with self.lock:
+        input_sha = digest([VERSION, 'human-results-v1', session, frames])
+        with self.lock, self.db:
+            self.db.execute('BEGIN IMMEDIATE')
             prior = self.db.execute('SELECT * FROM reports WHERE session_id=?', (session['id'],)).fetchone()
             if prior and prior['input_sha'] == input_sha:
                 return json.loads(prior['body']), False
             report = project_session(session, frames)
-            revision = prior['revision'] + 1 if prior else 1
-            with self.db:
-                for record in report['records']:
-                    old = self.db.execute('SELECT revision,content_sha FROM match_records WHERE record_key=?',
-                                          (record['record_key'],)).fetchone()
-                    changed = old is None or old['content_sha'] != record['content_sha256']
-                    record['revision'] = (old['revision'] + int(changed)) if old else 1
-                    self.db.execute('INSERT OR REPLACE INTO match_records VALUES (?,?,?,?,?)',
-                        (record['record_key'], session['id'], record['revision'], record['content_sha256'],
-                         json.dumps(record, ensure_ascii=False)))
-                report['revision'] = revision
-                report['content_sha256'] = digest(report)
-                self.db.execute('INSERT OR REPLACE INTO reports VALUES (?,?,?,?,?)',
-                    (session['id'], revision, input_sha, report['content_sha256'], json.dumps(report, ensure_ascii=False)))
-                self.db.execute('INSERT INTO report_revisions VALUES (?,?,?)',
-                                (session['id'], revision, report['content_sha256']))
+            sources = {r['record_key']: source_fingerprint(r) for r in report['records']}
+            # Invalidate once, including candidates that disappear; an ABA regroup never revives input.
+            for row in self.db.execute('SELECT DISTINCT record_key FROM human_result_events WHERE session_id=?',
+                                       (session['id'],)).fetchall():
+                key = row['record_key']
+                last = self._events(session['id'], key)[-1]
+                if last['event_type'] == 'input' and sources.get(key) != last['source_fingerprint']:
+                    self._append_event(session['id'], key, last['source_fingerprint'], 'unknown',
+                        'invalidate:' + str(last['event_id']), '', 'invalidated')
+            for record in report['records']:
+                apply_history(record, self._events(session['id'], record['record_key']))
+            self._save_report(report, input_sha, prior)
             return report, True
+
+    def set_outcome(self, action):
+        """Compare-and-set one candidate; retries return the latest report without new events."""
+        validate_action(action)
+        with self.lock, self.db:
+            self.db.execute('BEGIN IMMEDIATE')
+            prior = self.db.execute('SELECT * FROM reports WHERE session_id=?',
+                                    (action['session_id'],)).fetchone()
+            if prior is None or action['session_id'].startswith('case:'):
+                raise StaleOutcome('report unavailable; reload')
+            report = json.loads(prior['body'])
+            retry = self.db.execute('SELECT request_sha FROM human_result_actions WHERE action_id=?',
+                                    (action['action_id'],)).fetchone()
+            if retry:
+                if retry['request_sha'] != digest(action):
+                    raise StaleOutcome('action id already used; reload')
+                return report, False
+            record = next((r for r in report['records'] if r['record_key'] == action['record_key']), None)
+            if (record is None or prior['revision'] != action['report_revision']
+                    or prior['content_sha'] != action['report_sha256']
+                    or record['revision'] != action['record_revision']
+                    or record['content_sha256'] != action['record_sha256']
+                    or source_fingerprint(record) != action['source_fingerprint']):
+                raise StaleOutcome('report or candidate changed; reload')
+            self.db.execute('INSERT INTO human_result_actions VALUES (?,?)',
+                            (action['action_id'], digest(action)))
+            value = None if action['outcome'] == 'unknown' else action['outcome']
+            if (record['result'].get('manual_input') and record['result']['value'] == value
+                    and not record.get('human_result_needs_recheck')):
+                return report, False
+            self._append_event(action['session_id'], record['record_key'], action['source_fingerprint'],
+                               action['outcome'], action['action_id'], digest(action))
+            record['result'] = {'value': None, 'status': 'unknown', 'source': None}
+            if 'result' not in record['missing']:
+                record['missing'].insert(record['missing'].index('confirmed_boundary'), 'result')
+            apply_history(record, self._events(action['session_id'], record['record_key']))
+            self._save_report(report, prior['input_sha'], prior)
+            return report, True
+
+    def outcome_history(self, session_id, record_key):
+        with self.lock:
+            return self._events(session_id, record_key)
 
     def put_case_report(self, incoming):
         """Persist a reviewed-case adapter snapshot without using raw-frame grouping."""

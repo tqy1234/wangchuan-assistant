@@ -76,7 +76,14 @@ class LocalReplay:
             urls[item["frame_id"]] = item.get("path")
         return urls
 
-    def render(self, session_id=None, *, refresh=False, base="") -> str:
+    def set_outcome(self, action):
+        with self.lock:
+            # Compare the exact stored report the browser saw. Queue snapshots pin media;
+            # only the existing rebuild worker may take those, never a human outcome POST.
+            return self.replay.set_outcome(action)
+
+    def render(self, session_id=None, *, refresh=False, base="", interactive_endpoint=None,
+               script_nonce=None, thumbnail_base=None) -> str:
         """base is the URL/relative prefix in front of the data directory for images."""
         try:
             report = self.report(session_id)
@@ -92,7 +99,10 @@ class LocalReplay:
                 target = (self.store.directory / path).resolve()
                 if target.is_relative_to(root) and target.is_file():
                     urls[frame_id] = base + Path(path).as_posix()
-        return html_report(report, urls, refresh=refresh)
+        previews = {key: thumbnail_base + Path(path).as_posix()
+                    for key, path in self.media_urls(report).items() if key in urls} if thumbnail_base else None
+        return html_report(report, urls, refresh=refresh, interactive_endpoint=interactive_endpoint,
+                           script_nonce=script_nonce, thumbnail_urls=previews)
 
     def export(self, session_id, destination: Path) -> Path:
         """Portable ZIP snapshot, independent of this machine's source directory."""

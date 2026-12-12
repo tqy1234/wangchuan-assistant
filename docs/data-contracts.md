@@ -112,3 +112,17 @@ finish须确认1..N帧无缺项及结束时间有效；Mac按来源sequence整�
 分析分别报告页面、区域类型、清晰度及 cohort。cohort 区分新上传、旧未标注、旧标注回归与近重复；这些只是探索性分组，不是已确认对局 ID。人数、素材数、区域数与独立对局数分别统计。
 
 当前源码是格式的可执行定义：[标注校验](../backend/src/wangchuan/annotation_types.py)、[判卷引擎](../tools/review/grading_state.js)、[分析工具](../tools/review/analyze_grading_results.cjs)。参考启用与入库演进见 [视觉素材设计](character-visual-roles.md)。
+
+## Windows候选局人工结果（2026-12-13）
+
+持久报告JSON仍为local-session-report/schema 1，replay.sqlite3的内部schema升级为2并追加human_result_events、human_result_actions。重建投影不能覆盖人工事件；更新结果推进相应record/report修订及内容SHA。人工来源字段为result.value=win/loss/null、status=human_reported（有胜负）或unknown、origin=human_reported、manual_input=true、source=null。未点击保留原unknown且没有人工记录；点击仍未知会留下清除动作。人报结果与结果截图可用性独立，page_coverage.result及result_page_missing不会被补录伪造或清除。
+
+source_fingerprint绑定session_id、record_key、分组规则及有序来源帧ID/序号/SHA/采集时间/页面提示；不绑定本地文件路径、释放状态或会话终态。相关证据改变或候选消失会追加invalidated事件并要求重核；来源后来恢复也不自动复用旧人工输入。无关下一局或停止采集不撤销已填结果。记录actor为local_browser_user或source_rebuild，不把它当已核实的玩家身份。
+
+POST /<random-capability>/api/manual-outcome只接受严格JSON对象：session_id、record_key、source_fingerprint、report_revision、report_sha256、record_revision、record_sha256、outcome、action_id。outcome仅win/loss/unknown，action_id为32位十六进制；请求最多4096字节、读取超时3秒，精确Host与同源Origin检查。动作ID重复且请求相同则返回当前报告且不追加历史；冲突/过期返回409，页面必须刷新。此接口不访问取图控制、不调用模型，不接受自由SQL/文件路径。导出HTML没有写接口或能力令牌；report.json/analysis-context.json保留人工结果且旧分析版本失效。
+
+当前PNG-only采集v1与自动回传不携带上述人工事件；报告包可用于带回分析，不能交给v1采集包导入。未来结构化记录同步须另定版本，以collector_id/remote_session_id/remote_frame_id映射跨机ID，修订、来源指纹及幂等回执独立于图片上传。不得把整个SQLite作为网络同步单元。
+
+## 媒体派生预览
+
+在线报告的图片链接指向原PNG，img预览使用640×360以内JPEG。JPEG在reports/previews中按本地来源stat与预览版本生成可重建键，缓存JPEG预算64MiB、解码串行；预览缓存键不是证据SHA，推理/审核引用仍以原图或明确的裁剪SHA为准。淘汰不触碰images、待传数据或报告保留标记。报告ZIP仍打包原PNG，不把派生JPEG替换成v1证据。正式PNG预算、诊断预算、缩略缓存、DB/WAL和导出空间分别计数，不能把任一预算当成整个进程内存或总磁盘上限。

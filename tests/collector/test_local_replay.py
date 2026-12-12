@@ -153,7 +153,7 @@ class LocalReplayChainTest(unittest.TestCase):
         self.assertEqual(self.store.reclaim(10**9), 0)
         self.assertTrue((self.root / self.frames(session)[0]["path"]).exists())
 
-    def test_http_views_are_loopback_and_read_only(self):
+    def test_http_views_are_loopback_without_capture_control(self):
         session = self.capture(["bp", "versus", "battle", "battle"])
         self.replay.rebuild()
         server = ReplayServer(self.replay, self.root)
@@ -162,7 +162,8 @@ class LocalReplayChainTest(unittest.TestCase):
             self.assertTrue(base.startswith("http://127.0.0.1:"))
             html = urllib.request.urlopen(base, timeout=5).read().decode("utf-8")
             self.assertIn("本次对局复盘", html)
-            self.assertIn(f'src="/{server.token}/media/images/', html)
+            self.assertIn(f'src="/{server.token}/preview/images/', html)
+            self.assertIn(f'href="/{server.token}/media/images/', html)
             data = json.loads(urllib.request.urlopen(server.url("/api/report") + "?session=" + session, timeout=5).read())
             self.assertEqual(data["report"]["session_id"], session)
             self.assertTrue(all(p.startswith("images/") for p in data["media"].values()))
