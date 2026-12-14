@@ -126,3 +126,23 @@ POST /<random-capability>/api/manual-outcome只接受严格JSON对象：session_
 ## 媒体派生预览
 
 在线报告的图片链接指向原PNG，img预览使用640×360以内JPEG。JPEG在reports/previews中按本地来源stat与预览版本生成可重建键，缓存JPEG预算64MiB、解码串行；预览缓存键不是证据SHA，推理/审核引用仍以原图或明确的裁剪SHA为准。淘汰不触碰images、待传数据或报告保留标记。报告ZIP仍打包原PNG，不把派生JPEG替换成v1证据。正式PNG预算、诊断预算、缩略缓存、DB/WAL和导出空间分别计数，不能把任一预算当成整个进程内存或总磁盘上限。
+
+## 下一阶段：结构化记录与BP决策契约（2026-12-14，尚未实现）
+
+本节不扩展现有v1帧接口、local-session-report/schema 1或当前只接受post_match_review的分析校验器。对象职责和M1—M3验收以architecture“历史驱动BP智能体”为准，以下规定新契约必须满足的可执行检查。
+
+结构化记录包须有独立kind/schema、来源collector_id/remote_session_id/record_key、单调修订、内容指纹、字段来源与素材SHA清单。重复同修订同内容幂等，同修订分叉和旧修订拒绝；缺图可登记为缺失后补，不造可用证据。导入的人报结果保留来源声明，与本机审核和图证状态分开。SHA只证明内容一致性，不证明来源身份或游戏事实正确；不因为外部JSON自称confirmed就确认全部字段。
+
+FactProposal要求逐字段原值、规范ID候选或null、来源frame/crop SHA、原始像素坐标/尺寸及缩放映射、observed_at、提取器/提示词/模型声明版本、候选/未知/冲突状态。没有采到事件时只记首次观察时间和不确定区间，不写精确锁定时刻。MatchSnapshot将终态、逐手事件、身份/侧别、模式、结果、缺项分别冻结；用户改一个字段生成修订，不覆盖原图和旧提案。
+
+DraftObservation由服务端/受控用例生成，包含match_id、perspective、mode/rules_profile_version、当前phase/actor、visibility_cutoff与可见事件、roster_snapshot_id及完整性标记、knowledge_snapshot、policy_version、legal_action_ids、executable_action_ids和未知项。规则合法集合与己方已确认可执行子集分开；可用性未确认的合法角色只能作为条件备选，不能混进确定可执行推荐。针对bp_advice另建purpose专属白名单；model不得改写合法集合或自报规则已通过。只确认常用池时，未列角色属于可用性未知，不当成已确认未拥有；对手隐藏卡池不虚构。
+
+visibility_input_sha只对允许的可见输入、相应配置/知识/策略版本与合法动作清单计算。目标局未来结果、终态、赛后摘要及同局派生检索材料不得进入输入、工具返回或缓存键；完整report修订另放本地lineage。回归需证明：仅改变这些未来字段，BP输入清单及visibility_input_sha不变；改变当时可见字段则生成新快照。测试检验输入隔离，不要求随机性模型两次自然语言输出逐字一致。
+
+AdviceOutput必须绑定DraftObservation SHA和版本，返回合法action_id的少量有序候选、依据引用、明确条件/假设/未知与建议有效期。未在已知规则中验证的动作不标为可执行；偏好排序不是胜率。缺关键阶段/侧别时返回needs_input或静态比较，超时/失败明确，不将旧局面输出当当前结果。格式/引用检查通过不等于战术正确。
+
+AdviceEpisode分别保存输入冻结指纹、request/run/模型/提示词版本、输出摘要和引用、生成/到达/展示时间、实际行动来源、是否明确采纳/原因，以及后来追加的结果和评价。相同选择不等于采纳，未展示不等于已生效；后补结果不改输入。无历史建议、未观测替代行动结果时对应字段为missing/unmeasured，LLM情境分析标为simulation/hypothesis，不写真实对局标签。
+
+CandidatePolicy与KnowledgeClaim分开：保留变更diff、适用条件、支持/反例、源快照与模型版本、冻结评估输入及状态draft/evaluating/rejected/approved/active。无来源的新想法只能进入待验证草案；模型自评或多Agent一致不能将其升级为事实/已测收益。当前仅有流程模板，游戏策略草案接口是后续实现，不通过改旧JSON标签伪装完成。
+
+模型工具按上下文ID授权，只开放受限证据读取/裁剪、已审知识检索、合法动作枚举及草案提交；禁止任意文件/SQL/凭据读取、原始战绩写入、策略自行激活或游戏控制。任务并发、图像/输出大小、时限、费用和轮数由程序控制，调用不持SQLite锁；请求成功幂等，重启不自动重发付费任务。
