@@ -183,6 +183,10 @@ BP输入与缓存使用仅覆盖可见前缀的visibility_input_sha，不直接�
 
 不等全部20局审完、页面分类重训、自动攻略来源全通或更多Windows长跑才开始M2的契约与离线验证。无Key时提供事实/合法性基线且不伪装模型策略；有Key才显式验证真实视觉/推理调用。数据仓库先保留SQLite与文件，RAG承担证据检索；描述型召回确有缺口后再加可重建向量索引，框架选择不成为决策契约的前置。
 
+方法阅读与验收应对应M2/M3：用虚构局面比较“简单合法基线、检索历史、加入一步对手回应”三种路线，标明事实与假设；建议卡披露成立条件、风险及会改变排序的新信息。按当时可见输入记录展示、实际动作、明确采纳与赛后结果，修改赛后结果不得改变实时输入指纹。没有仿真器时，历史录像不能充当替代动作重新对战的实验。
+
+补充方法参考：[绝悟完整MOBA系统论文](https://arxiv.org/abs/2011.12692)用于理解自对弈与训练所需环境，与BP搜索论文分开；[Counterfactual Risk Minimization](https://proceedings.mlr.press/v37/swaminathan15.html)用于理解只观测所选动作结果的选择偏差。模型置信度不能代替日志策略的动作选择概率，现有少量战绩也不足以直接套用离线策略收益估计。[Dota Plus官方页面](https://www.dota2.com/plus)仅用于观察建议时机和交互，不作为未公开算法或忘川机制的证据。上述资料是方法来源，不能进入当前版本已审游戏机制库。
+
 参考：[腾讯技术工程官方号绝悟介绍](https://developer.cloud.tencent.com/article/1755134)、[JueWuDraft论文](https://arxiv.org/abs/2012.10171)、[腾讯开悟官方资源说明](https://tencentarena.com/aiarena/zh/about)、[腾讯云AI的2026游戏LLM实践](https://developer.cloud.tencent.com/article/2625791)、[新华网2026产品报道](https://www.xinhuanet.com/tech/20260513/d0f0b01d7e2547809c4a7ef3db1743ac/c.html)、[灵宝选将灰度的二手线索](https://www.sina.cn/news/detail/5308366215974821.html)。未能读取正文的36氪安全检测页不作为已核验证据。
 
 ### 工具、测试与资源的目录边界
