@@ -33,6 +33,7 @@ def _smoke_bp() -> int:
     import tkinter as tk
     from concurrent.futures import ThreadPoolExecutor
     from time import monotonic, sleep
+    from .live_vision import LiveVision, open_calibration
     from wangchuan_research.coach import Coach, character_ids
     from wangchuan_research.trial_gui import TrialPanel
     from wangchuan_research.workspace import ResearchWorkspace
@@ -40,6 +41,9 @@ def _smoke_bp() -> int:
     with tempfile.TemporaryDirectory(prefix='bp-demo-') as tmp:
         workspace = ResearchWorkspace(Path(tmp))
         try:
+            reader = LiveVision(workspace.directory / 'live-vision.json')
+            if not callable(open_calibration) or reader.observe(b'', monotonic())['ready']:
+                return 1
             if not character_ids().get('李白'):
                 return 1
             coach = Coach(workspace)
@@ -54,12 +58,33 @@ def _smoke_bp() -> int:
                 with ThreadPoolExecutor(max_workers=2) as pool:
                     panel = TrialPanel(root, workspace, lambda key, work: pool.submit(work), lambda page: None)
                     try:
-                        deadline = monotonic() + 15
-                        while not panel.preview and not failed and monotonic() < deadline:
-                            root.update()
-                            sleep(.02)
-                        return 0 if (not failed and panel.preview and panel.preview['ready']
-                                     and panel.preview['demo']) else 1
+                        def wait_for(predicate):
+                            deadline = monotonic() + 15
+                            while not failed and monotonic() < deadline:
+                                root.update()
+                                if predicate():
+                                    return not failed
+                                sleep(.02)
+                            return False
+
+                        if not wait_for(lambda: panel.preview and panel.preview['ready']
+                                        and panel.preview['demo']):
+                            return 1
+                        live = panel.live
+                        panel.tabs.select(live.page)
+                        root.update()
+                        if panel.tabs.tab('current', 'text') != '10 秒 BP':
+                            return 1
+                        started = monotonic()
+                        live.simulate.invoke()
+                        if not wait_for(lambda: live.title.winfo_viewable() and '虚构' in live.mode.get()
+                                        and '刘禹锡' in live.headline.get() and '2 胜' in live.summary.get()
+                                        and live.countdown.get() and '首屏' in live.diagnostics.get()
+                                        and live.send.instate(['disabled'])):
+                            return 1
+                        cleared = wait_for(lambda: not live.headline.get() and not live.countdown.get()
+                                           and '结束' in live.status.get())
+                        return 0 if cleared and monotonic() - started >= 10 else 1
                     finally:
                         panel.close()
             finally:
@@ -78,7 +103,7 @@ def main(argv=None) -> int:
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--report", nargs=2, metavar=("SESSIONID", "OUTPUT"),
                        help="导出某会话的报告证据ZIP包（HTML/Markdown/JSON及图片）")
-    modes.add_argument("--smoke-bp", action="store_true", help="在临时目录验证 BP 教练离线示例")
+    modes.add_argument("--smoke-bp", action="store_true", help="在临时目录验证离线复盘和 10 秒 BP 演示")
     modes.add_argument("--gui", action="store_true", help="Tkinter 界面（默认）")
     modes.add_argument("--discover", action="store_true", help="仅发现本机 MuMu")
     modes.add_argument("--sync-once", action="store_true", help="使用已配对配置同步本地队列，失败留待重试")
