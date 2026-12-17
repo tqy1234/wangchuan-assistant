@@ -42,6 +42,36 @@ def _record(hand_id):
                 reason='', revoked='')
 
 
+def _short_options(remote):
+    """Build checkable alternatives before hashing. The model may select, never edit."""
+    first, = remote['legal']
+    facts = {f['field']: f for f in remote['facts']}
+    options = []
+
+    def add(reason, risk, refs, comparisons=(), condition='局面不变'):
+        options.append(dict(name=first, reason=reason, risk=risk, conditions=[condition],
+                            fact_ids=refs, comparison_ids=list(comparisons)))
+
+    if remote['comparisons']:
+        counts = remote['history'][first]
+        add(f"同版终局含此人选，{counts['win']}胜{counts['loss']}负{counts['unknown']}未知",
+            '终局记录无法证明这一手带来胜利', ['F1'],
+            [r['comparison_id'] for r in remote['comparisons']], '同版且双方已锁名单不变')
+    refs = ['F1']
+    reason = '已确认可用，且未受我方禁用范围限制'
+    if own := facts.get('our'):
+        n = len(own['value'])
+        effect = '可补齐5人' if n == 4 else f'还剩{4-n}个空位'
+        reason = f'我方已锁{n}人，选入后{effect}'
+        refs.append(own['fact_id'])
+    other = facts.get('opponent')
+    if other and len(other['value']) < 5:
+        add(reason, f"对方还剩{5-len(other['value'])}个空位，最终阵容未定",
+            refs + [other['fact_id']], condition='禁用范围和已锁名单不变')
+    add(reason, '未核实手序', refs)
+    return {f'S{i}': row for i, row in enumerate(options, 1)}
+
+
 def _local(preview, share_history, token):
     if not preview['ready']:
         return dict(summary=preview['summary'], legal=[], candidates=[], context={}, status='blocked')
@@ -64,12 +94,13 @@ def _local(preview, share_history, token):
                  if f['field'] in ('our', 'opponent', 'banned_our', 'banned_opponent') and f['value'])
     remote = dict(schema_version=2, purpose='bp_advice', demo=ctx['demo'],
                   battle_version_id=ctx['battle_version_id'], legal=[first], facts=facts,
-                  instruction='仅解释首项，引用 F1。理由、风险、一个条件各不超过 40 字，不得改选。',
                   comparisons=[], knowledge_facts=[])
     if share_history:
+        remote['history'] = {first: counts[first]}
         remote['comparisons'] = [dict(comparison_id=r['comparison_id'], result=r['result'],
                                       choices=[first]) for r in preview['comparisons'] if first in r['choices']][:3]
         lines.extend(f"{r['comparison_id']}　{first}　{RESULT[r['result']]}" for r in remote['comparisons'])
+    remote['short_explanation'] = _short_options(remote)
     remote['context_sha256'] = digest([token, ctx['context_sha256'], remote])
     return dict(summary='\n'.join(lines), legal=legal, candidates=ranked, context=remote, status='ranked')
 
@@ -238,11 +269,18 @@ class LiveEngine:
         if not self.check(token):
             return False
         try:
+            options = ctx['short_explanation']
+            if set(raw) == {'context_sha256', 'claims', 'choice_id'}:
+                raw = dict(context_sha256=raw['context_sha256'], claims=raw['claims'],
+                           candidates=[options[raw['choice_id']]])
+            elif set(raw) != {'context_sha256', 'claims', 'candidates'}:
+                raise ValueError
             answer = _validated(ctx, raw)
             candidate, = answer['candidates']
             condition, = candidate['conditions']
             refs = candidate['fact_ids'] + candidate['comparison_ids']
-            if ('F1' not in candidate['fact_ids'] or len(refs) != len(set(refs)) or raw['claims'] != []
+            if (candidate not in options.values()
+                    or 'F1' not in candidate['fact_ids'] or len(refs) != len(set(refs)) or raw['claims'] != []
                     or any(len(v) > 40 or not v.isprintable()
                            for v in (condition, candidate['reason'], candidate['risk']))):
                 raise ValueError

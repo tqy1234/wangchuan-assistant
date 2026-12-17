@@ -148,8 +148,8 @@ class LiveWindowTests(unittest.TestCase):
                 ctx = json.loads(body['messages'][1]['content'])
                 calls.append(ctx)
                 answer = dict(context_sha256=ctx['context_sha256'], claims=[], candidates=[
-                    dict(name='刘禹锡', reason='可用且有依据', risk='样本有限', fact_ids=['F1'],
-                         comparison_ids=[], conditions=['虚构示例'])])
+                    dict(name='刘禹锡', reason='我方已锁4人，选入后可补齐5人', risk='未核实手序', fact_ids=['F1', 'F2'],
+                         comparison_ids=[], conditions=['局面不变'])])
                 self.send_response(200)
                 self.end_headers()
                 self.wfile.write(json.dumps({'choices': [{'message': {'content': json.dumps(answer)}}]}).encode())
@@ -169,7 +169,7 @@ class LiveWindowTests(unittest.TestCase):
                 panel.send.invoke()
                 panel.send.invoke()
                 self.assertFalse(panel.key.get())
-                self.wait(lambda: '样本有限' in panel.explanation.get())
+                self.wait(lambda: '未核实手序' in panel.explanation.get())
                 self.assertEqual(panel.headline.get(), before)
                 self.assertEqual(calls, [expected])
                 self.trial.tabs.select(0)
