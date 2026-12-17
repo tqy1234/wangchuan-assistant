@@ -323,7 +323,7 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
                                            job, view.notice.set)
             if getattr(research, 'directory', None) is not None:
                 from wangchuan_research.trial_gui import TrialPanel
-                trial = TrialPanel(view.pages['coach'].body, research, job, view.show)
+                trial = TrialPanel(view.pages['coach'].body, research, job, view.show, recorder=recorder)
                 view.coach_visibility = trial.set_visible
         monitor_thread = threading.Thread(target=monitor, name='collector-status', daemon=True)
         monitor_thread.start()
