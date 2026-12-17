@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from queue import Empty, Full, Queue
 import shutil
 import threading
 import time
@@ -92,10 +93,34 @@ class Recorder:
         self.pages = pages or Pages(store.directory)
         self.timeline = Timeline(store.directory / "timeline", self.policy.timeline_bytes)
         self.stop_event = threading.Event()
+        self.wake_event = threading.Event()
         self.thread = None
+        self._live = None
         self.status = "未开始采集"
         self.session_id = None
         self._reset()
+
+    def subscribe_live(self):
+        """A single in-memory consumer. Never block ADB on recognition or disk I/O."""
+        self._live = Queue(maxsize=1)
+        self.wake_event.set()
+        return self._live
+
+    def unsubscribe_live(self):
+        self._live = None
+
+    def _publish_live(self, raw, started):
+        feed = self._live
+        if feed is None:
+            return
+        try:
+            feed.put_nowait((raw, started))
+        except Full:
+            try:
+                feed.get_nowait()
+            except Empty:  # The GUI consumed it concurrently. Only the recorder publishes.
+                pass
+            feed.put_nowait((raw, started))
 
     def _reset(self):
         self.last_small = None
@@ -126,6 +151,7 @@ class Recorder:
 
     def stop(self):
         self.stop_event.set()
+        self.wake_event.set()
 
     def _room(self, size: int):
         over = self.store.image_bytes + size - self.policy.budget_bytes
@@ -267,6 +293,8 @@ class Recorder:
             started = self.clock()
             self.status = self._running()
             rediscover = False
+            next_sample = started
+            self.wake_event.clear()
             while not self.stop_event.is_set():
                 observation_started = self.clock()
                 if observation_started - started >= self.policy.duration_seconds:
@@ -275,18 +303,24 @@ class Recorder:
                     if rediscover:
                         self.adb.discover()
                     raw = self.adb.screenshot(device_id)
-                    captured_at = self.now()
-                    elapsed_ms = max(0, int((self.clock() - started) * 1000))
-                    self.observe(raw, elapsed_ms, captured_at)
+                    self._publish_live(raw, observation_started)
+                    if self._live is None or observation_started >= next_sample or rediscover:
+                        captured_at = self.now()
+                        elapsed_ms = max(0, int((self.clock() - started) * 1000))
+                        self.observe(raw, elapsed_ms, captured_at)
+                        self.status = self._running()
+                        next_sample = observation_started + self._interval()
                     rediscover = False
-                    self.status = self._running()
                 except AdbProblem:
+                    self._publish_live(None, observation_started)
                     self.status = "截图暂时失败；正在重试本机 MuMu，已有截图保留"
                     rediscover = True
-                # Watch a key page closely so its best frame and its end are not missed.
-                interval = (self.policy.key_observe_seconds if self.bp_active or (self.held and self.held[0] == "key")
-                            else self.policy.observe_seconds)
-                self.stop_event.wait(max(0, interval - (self.clock() - observation_started)))
+                # Extra reads are ephemeral. Keep normal page classification and PNG cadence.
+                wake = next_sample if not rediscover else observation_started + self._interval()
+                if self._live is not None and not rediscover:
+                    wake = min(wake, observation_started + .2)
+                self.wake_event.wait(max(0, wake - self.clock()))
+                self.wake_event.clear()
             self.status = "已明确停止采集；待传数据保留"
         except LimitReached as exc:
             self.status = str(exc)
@@ -294,8 +328,14 @@ class Recorder:
             interrupted = True
             self.status = "采集中断：本地截图或存储异常；已保存数据保留"
         finally:
+            self._publish_live(None, self.clock())
             if self.session_id:
                 try:
                     self.store.end_session(self.session_id, self.now(), interrupted=interrupted)
                 except Exception:
                     self.status = "会话状态保存失败；下次启动将按中断恢复"
+
+    def _interval(self):
+        if self.bp_active or (self.held and self.held[0] == "key"):
+            return self.policy.key_observe_seconds
+        return self.policy.observe_seconds

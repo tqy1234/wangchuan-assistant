@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+from time import monotonic
 from queue import Empty, Queue
 import tkinter as tk
 from tkinter import ttk
@@ -46,7 +47,7 @@ def _put(area, value):
 
 
 class TrialPanel:
-    def __init__(self, parent, workspace, job, navigate):
+    def __init__(self, parent, workspace, job, navigate, *, recorder=None, clock=monotonic):
         self.parent, self.workspace, self.job = parent, workspace, job
         self.coach = Coach(workspace)
         self.queue = Queue()
@@ -73,6 +74,11 @@ class TrialPanel:
         self.cases = []
         self._review_inputs(navigate)
         self._draft_inputs()
+        from .live_gui import LivePanel
+        live = ttk.Frame(self.tabs, padding=10, style='Paper.TFrame')
+        self.tabs.add(live, text='10 秒 BP')
+        live.bind('<Configure>', self._resize)
+        self.live = LivePanel(live, self.coach, job, self.draft_inputs, recorder, clock)
         self.tabs.bind('<<NotebookTabChanged>>', self._page)
         self.active = 0
         self.body = ttk.Frame(parent, style='Paper.TFrame', padding=(12, 8))
@@ -195,7 +201,7 @@ class TrialPanel:
         else:
             self.episode_host.pack_forget()
         self.history.set(False)
-        if index == 2:
+        if index in (2, 3):
             self.body.pack_forget()
         else:
             self.body.pack(fill='x')
@@ -235,10 +241,11 @@ class TrialPanel:
         self.visible = visible
         if not visible:
             self.invalidate()
-        elif self.active != 2:
+        elif self.active not in (2, 3):
             self._preview()
 
     def invalidate(self, *_):
+        self.live.stop()
         self.serial += 1
         self.preview = None
         self.score.set('')
@@ -289,17 +296,20 @@ class TrialPanel:
                     display(result)
         self.timer = self.parent.after(50, self._poll)
 
+    def draft_inputs(self):
+        values = {k: [v for v in re.split(r'[,，、\s]+', var.get()) if v] for k, var in self.fields.items()}
+        return dict(**values, server=self.server.get().strip(), side='left' if self.side.get() == '左侧' else 'right',
+                    actor='our' if self.actor.get() == '我方' else 'opponent',
+                    stage='pick' if self.stage.get() == '选人' else 'unknown', demo=self.sandbox.get())
+
     def _preview(self, *, confirm_revision=None):
         self.invalidate()
         history = self.history.get()
         server = self.server.get().strip()
         coach = self.coach
         if self.active == 1:
-            values = {k: [v for v in re.split(r'[,，、\s]+', var.get()) if v] for k, var in self.fields.items()}
-            values.update(server=server, side='left' if self.side.get() == '左侧' else 'right',
-                          actor='our' if self.actor.get() == '我方' else 'opponent',
-                          stage='pick' if self.stage.get() == '选人' else 'unknown',
-                          demo=self.sandbox.get(), as_of=self.when.get().strip() or None, include_history=history)
+            values = self.draft_inputs()
+            values.update(as_of=self.when.get().strip() or None, include_history=history)
             self._submit(lambda: coach.draft(**values), self._show)
         elif not self.mine.get():
             outcome = self.outcome.get()
@@ -404,5 +414,6 @@ class TrialPanel:
             self.closed = True
             self.parent.after_cancel(self.timer)
             self.key.set('')
+            self.live.close()
             self.episodes.close()
             self.versions.close()

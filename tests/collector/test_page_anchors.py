@@ -216,7 +216,7 @@ class AnchorTests(unittest.TestCase):
             def screenshot(self, device):
                 return png(10)
         recorder.adb = Adb()
-        with patch.object(recorder.stop_event, "wait", side_effect=lambda timeout: recorder.stop()) as waiting:
+        with patch.object(recorder.wake_event, "wait", side_effect=lambda timeout: recorder.stop()) as waiting:
             recorder.run("test-device")
         self.assertEqual(waiting.call_args.args, (1.,))
         self.assertEqual(self.store.sessions()[0]["state"], "stopped")
