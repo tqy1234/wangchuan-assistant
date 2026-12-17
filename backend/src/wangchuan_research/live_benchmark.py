@@ -22,10 +22,8 @@ def _loopback(scenario):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             context = json.loads(body['messages'][1]['content'])
-            choice = dict(name=context['legal'][0], reason='已列入可选', risk='手序未知',
-                          conditions=['局面不变'], fact_ids=['F1'], comparison_ids=[])
             response = dict(context_sha256=context['context_sha256'], claims=[],
-                            candidates=[] if scenario['index'] == 6 else [choice])
+                            choice_id='S0' if scenario['index'] == 6 else 'S1')
             if scenario['index'] == 7:
                 scenario['offset'] += 4  # Inject a late response without sleeping.
             self.send_response(200)
@@ -81,6 +79,7 @@ def benchmark(mode, hands, *, allow_real=False):
     fields = dict(demo=True, actor='our', stage='pick', side='left',
                   pool=['勾践', '刘禹锡', '王羲之'], our=['李白', '杜甫', '王昭君', '武则天'],
                   opponent=['苏轼', '李清照', '嬴政', '韩非'])
+    displayed = {}
     with service as config:
         for i in range(hands):
             index = scenario['index'] = i % 10
@@ -95,9 +94,11 @@ def benchmark(mode, hands, *, allow_real=False):
                 continue
             if config and view['candidates'] and engine.explain(token, consent=True, **config):
                 updated = engine.view(token)
-                if updated and updated['explanation']:
-                    engine.displayed(token, explanation=True)
+                if updated and updated['explanation'] and engine.displayed(token, explanation=True):
+                    displayed[hand_id] = updated['explanation']
     rows = engine.metrics()
+    for row in rows:
+        row['displayed_text'] = displayed.get(row['hand_id'], '')
     return dict(mode=mode, scope='合成局面，模拟识别及绘制。每十手注入一手缺证、一手未识别。'
                 + ('模拟 HTTP 另注入一手拒答和一手时钟延迟 4 秒。' if mode == 'mock' else ''),
                 **summarize(rows), records=rows)

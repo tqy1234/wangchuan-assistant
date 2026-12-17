@@ -82,10 +82,12 @@ def provider():
             body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             ctx = json.loads(body['messages'][1]['content'])
             calls.append(ctx)
-            answer = dict(name='刘禹锡', reason='已列入可选', risk='未核实手序',
-                          conditions=['局面不变'], fact_ids=['F1'], comparison_ids=[])
+            answer = dict(name='刘禹锡', reason='我方已锁4人，选入后可补齐5人', risk='未核实手序',
+                          conditions=['局面不变'], fact_ids=['F1', 'F2'], comparison_ids=[])
             answer.update(settings.get('patch', {}))
             result = dict(context_sha256=ctx['context_sha256'], claims=[], candidates=[answer])
+            if 'short' in settings:
+                result = dict(context_sha256=ctx['context_sha256'], claims=[], choice_id='S1') | settings['short']
             if 'receive' in settings:
                 settings['receive']()
             self.send_response(200)
@@ -134,7 +136,11 @@ def test_tick_uses_shortened_clock_and_does_not_revive_changed_hand(session):
 
 
 @pytest.mark.parametrize('patch', [dict(name='勾践'), dict(comparison_ids=['C1']), dict(fact_ids=[]),
-                                   dict(reason='长' * 41), dict(conditions=[])])
+                                   dict(reason='长' * 41), dict(conditions=[]),
+                                   dict(reason='引用 F1', risk='引用 F1'),
+                                   dict(reason='技能可以沉默对面并提升伤害'),
+                                   dict(risk='敌方技能会降低防御'),
+                                   dict(conditions=['可提升暴击'])])
 def test_refused_explanation_preserves_local_ranking(session, provider, patch):
     engine, _ = session
     args, calls, settings = provider
@@ -181,6 +187,8 @@ def test_synthetic_benchmark_counts_failures_in_denominator():
     assert result['latency']['response_ms']['n'] == 8
     assert result['latency']['response_ms']['p95'] >= 4000
     assert result['latency']['explanation_ms']['n'] == 6
+    assert sum(bool(row['displayed_text']) for row in result['records']) == 6
+    assert '我方已锁4人' in result['records'][0]['displayed_text']
 
 
 def test_out_of_order_capture_cannot_replace_a_newer_hand(session):
@@ -205,3 +213,40 @@ def test_real_benchmark_denied_without_explicit_consent():
     from wangchuan_research.live_benchmark import benchmark
     with pytest.raises(ValueError, match='allow-real'):
         benchmark('real', 1)
+
+
+def test_live_counts_require_explicit_sharing_and_match_first_choice(session):
+    engine, _ = session
+    for flag in (False, 1, True):
+        token = engine.observe(str(flag), 10, FIELDS | dict(include_history=flag))
+        ctx = engine.view(token)['context']
+        if flag is True:
+            assert ctx['history'] == {'刘禹锡': {'win': 2, 'loss': 0, 'unknown': 0}}
+            assert {row['comparison_id'] for row in ctx['comparisons']} == {'C3', 'C4'}
+        else:
+            assert 'history' not in ctx and not ctx['comparisons']
+            assert '2胜' not in str(ctx)
+
+
+@pytest.mark.parametrize('update', [{}, {'choice_id': 'S9'}, {'context_sha256': '0'*64},
+                                    {'claims': [{}]}, {'unexpected': True}])
+def test_short_choice_is_bound_to_exact_snapshot_and_option(session, provider, update):
+    engine, _ = session
+    args, calls, settings = provider
+    settings['short'] = update
+    token = engine.observe('one', 10, FIELDS)
+    assert engine.displayed(token)
+    assert engine.explain(token, consent=True, **args) == (not update)
+    shown = engine.view(token)['explanation']
+    if update:
+        assert not shown
+    else:
+        assert '我方已锁4人' in shown and '对方还剩1个空位' in shown
+        assert 'F1、F2、F3' in shown
+
+
+def test_benchmark_records_only_displayed_synthetic_explanations():
+    from wangchuan_research.live_benchmark import benchmark
+
+    rows = benchmark('offline', 2)['records']
+    assert all(row['displayed_text'] == '' for row in rows)
