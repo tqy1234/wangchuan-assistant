@@ -1,6 +1,7 @@
 """Offline synthetic hands. Real recorder, PNG decoding, ranking and native Tk paint."""
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+import gc
 from io import BytesIO
 import json
 from math import ceil
@@ -20,7 +21,9 @@ from wangchuan_collector.gui_layout import ScrollPage, setup_style
 from wangchuan_collector.keyframes import KeyframeRecorder
 from wangchuan_collector.live_vision import calibrate
 from wangchuan_collector.store import Store
+from wangchuan_research.coach import Coach
 from wangchuan_research.trial_gui import TrialPanel
+from wangchuan_research.versions import VersionBook
 from wangchuan_research.workspace import ResearchWorkspace
 
 
@@ -81,18 +84,7 @@ class LiveReplayTest(unittest.TestCase):
         self.addCleanup(self.workspace.close)
         store = Store(Path(tmp.name) / 'collector')
         self.addCleanup(store.close)
-        self.recorder = KeyframeRecorder(store, None)
-        jobs = ThreadPoolExecutor(max_workers=2)
-        self.addCleanup(jobs.shutdown)
-        page = ScrollPage(root)
-        page.pack(fill='both', expand=True)
-        self.trial = TrialPanel(page.body, self.workspace, lambda _, work: jobs.submit(work),
-                                lambda _: None, recorder=self.recorder)
-        self.addCleanup(self.trial.close)
-        self.trial.tabs.select(3)
-        self.panel = self.trial.live
-        self.panel.pool.set('李白、刘禹锡、刘邦')
-        root.update()
+        self.store = store
         image = frame('')
         draw = ImageDraw.Draw(image)
         draw.line((632, 35, 632, 51), fill='white', width=2)
@@ -102,11 +94,28 @@ class LiveReplayTest(unittest.TestCase):
                   left_applies_to='opponent')
         self.image = image
 
-    def replay(self, row):
-        panel = self.panel
+    def play_game(self, row):
+        # Each fixture is hand 2 in a separate match. A panel restart in the
+        # same match must retain the original deadline and reject duplicates.
+        page = ScrollPage(self.root)
+        page.pack(fill='both', expand=True)
+        recorder = KeyframeRecorder(self.store, None)
+        with ThreadPoolExecutor(max_workers=2) as jobs:
+            trial = TrialPanel(page.body, self.workspace, lambda _, work: jobs.submit(work),
+                               lambda _: None, recorder=recorder)
+            try:
+                trial.tabs.select(3)
+                trial.live.pool.set('李白、刘禹锡、刘邦')
+                self.root.update()
+                self.replay(row, trial.live, recorder)
+            finally:
+                trial.close()
+                page.destroy()
+
+    def replay(self, row, panel, recorder):
         expected = row['expected']
-        device = self.recorder.adb = ReplayDevice(self.image, expected == 'unrecognized')
-        self.recorder.start('synthetic')
+        device = recorder.adb = ReplayDevice(self.image, expected == 'unrecognized')
+        recorder.start('synthetic')
         try:
             panel.start.invoke()
             self.assertTrue(panel.start.instate(['disabled']), panel.status.get())
@@ -161,11 +170,11 @@ class LiveReplayTest(unittest.TestCase):
             row['result'] = expected
         finally:
             panel.stop()
-            self.recorder.stop()
+            recorder.stop()
             device.start.set()
             device.confirm.set()
-            self.recorder.thread.join(3)
-            self.assertFalse(self.recorder.active)
+            recorder.thread.join(3)
+            self.assertFalse(recorder.active)
 
     def add_win(self):
         def confirmed(value):
@@ -181,24 +190,24 @@ class LiveReplayTest(unittest.TestCase):
         self.workspace.cases.import_records(dict(kind='match-records', schema_version=1, batch_id='test',
                                                 revision=1, records=[row]), 'a' * 64)
         case, = self.workspace.cases.list_cases()
-        self.trial.coach.confirm_case(case['case_id'], expected_revision=1)
+        Coach(self.workspace).confirm_case(case['case_id'], expected_revision=1)
 
     def test_timed_replay(self):
         self.add_win()
         rows = []
-        book = self.trial.versions.book
+        book = VersionBook(self.workspace.directory)
         for game, expected in enumerate(['blocked'] + ['ranked'] * 9 + ['unrecognized', 'unsupported'], 1):
             with self.subTest(game=game, expected=expected):
                 if game == 2:
                     book.confirm('国服', 'target', '2025-09-30T00:00:00+08:00', '合成测试')
                 if expected == 'unsupported':
                     book.confirm('国服', 'target', '2025-10-02T00:00:00+08:00', '旧胜局不再适用')
-                self.trial.versions.render()
                 row = dict(game=game, hand=2, expected=expected, result='failed')
                 rows.append(row)
                 try:
-                    self.replay(row)
+                    self.play_game(row)
                 finally:
+                    gc.collect()  # Dispose Tk references on the UI thread.
                     print('T2 hand', json.dumps(row), flush=True)
         report(rows)
 
