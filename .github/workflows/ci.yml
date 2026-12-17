@@ -20,6 +20,7 @@ jobs:
       - run: python -I tests/collector/test_keyframe_recorder.py
       - run: python -I tests/collector/test_local_replay.py
       - run: python -I tests/collector/test_page_anchors.py
+      - run: python -I tests/collector/test_live_capture.py
       - run: python -I tests/collector/test_manual_outcomes.py
       - run: python -I tests/collector/test_media_previews.py
       - run: python -I tests/environment/test_project_environment.py
@@ -29,6 +30,8 @@ jobs:
           xvfb-run -a python -I tests/collector/test_collector_gui.py
           xvfb-run -a python -I tests/collector/test_research_gui.py
           xvfb-run -a python -I tests/collector/test_trial_gui.py
+          xvfb-run -a python -I tests/collector/test_live_vision.py
+          xvfb-run -a python -I tests/collector/test_live_gui.py
       - run: python -I tools/audit_publication.py
       - uses: actions/setup-node@v4
         with:
@@ -59,6 +62,7 @@ jobs:
       - run: python -I tests/collector/test_keyframe_recorder.py
       - run: python -I tests/collector/test_local_replay.py
       - run: python -I tests/collector/test_page_anchors.py
+      - run: python -I tests/collector/test_live_capture.py
       - run: python -I tests/collector/test_manual_outcomes.py
       - run: python -I tests/collector/test_media_previews.py
       - run: python -I tests/environment/test_windows_launchers.py
@@ -70,4 +74,6 @@ jobs:
       - run: python -I backend/tests/test_m1_case_bridge.py
       - run: python -I tests/collector/test_research_gui.py
       - run: python -I tests/collector/test_trial_gui.py
+      - run: python -I tests/collector/test_live_vision.py
+      - run: python -I tests/collector/test_live_gui.py
       - run: python -I tests/environment/test_project_environment.py
