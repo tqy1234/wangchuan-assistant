@@ -3,6 +3,9 @@ from __future__ import annotations
 
 from queue import Empty, Queue
 import re
+from functools import lru_cache
+from math import isfinite
+from threading import Lock
 import json
 import tkinter as tk
 from tkinter import ttk
@@ -29,6 +32,11 @@ class LivePanel:
         self.observation = tk.StringVar(page)
         self.explanation = tk.StringVar(page)
         self.generation = 0
+        # Stopping the panel cancels the engine, not the game's current hand.
+        self.hand_lock = Lock()
+        self.hands = {}
+        self.simulation_end = self.simulation_sent_until = 0.
+        self.pending = None
         self.token = self.overlay = None
         self.mode = tk.StringVar(page, '手工模拟 · 使用「手工 BP」当前输入')
         self.status = tk.StringVar(page, '默认离线。模拟只演示当前假设，不读取游戏。')
@@ -119,10 +127,13 @@ class LivePanel:
         self._begin('虚构示例 · 手工模拟' if fields['demo'] else '个人输入 · 手工模拟')
         self.status.set('核对同版证据…')
         engine, start = self.engine, self.clock()
+        if start >= self.simulation_end:
+            self.simulation_end = start + 10
+        budget = self.simulation_end - start
 
         def simulate():
-            token = engine.observe('simulation', 10, fields, observed_at=start)
-            return token, engine.view(token) if token else None, '请核对行动方及选人阶段。'
+            token = engine.observe('simulation', budget, fields, observed_at=start)
+            return token, None, '请核对行动方及选人阶段。'
 
         self._work(simulate)
 
@@ -136,15 +147,19 @@ class LivePanel:
             self.status.set('请先在「采集」页选择设备并开始采集。')
             return
         names = re.split(r'[,，、\s]+', pool)
-        if len(set(names)) != len(names) or not all(n in character_ids() for n in names):
+        if len(set(names)) != len(names):
             self.status.set('可用池须填写不重复、能唯一匹配目录的名士全名。')
             return
-        from wangchuan_collector.live_vision import LiveVision
-        try:
-            self.reader = LiveVision(self.profile)
-        except (OSError, ValueError):
-            self.status.set('请先用「本机校准」标注我方、倒计时和名士。')
-            return
+        profile = self.profile
+
+        @lru_cache(maxsize=1)
+        def load_reader():
+            from wangchuan_collector.live_vision import LiveVision
+            if not all(n in character_ids() for n in names):
+                raise ValueError('可用池须填写能唯一匹配目录的名士全名。')
+            return LiveVision(profile)
+
+        self.reader = load_reader
         self._begin('实战读屏 · 我方左侧')
         self.scope = dict(server=server, pool=names, side='left', demo=False)
         self.feed = self.recorder.subscribe_live()
@@ -162,16 +177,31 @@ class LivePanel:
             raw, captured = self.feed.get_nowait()
         except Empty:
             return
-        if raw is None or self.clock() - captured > 1:
+        if (raw is None or type(captured) not in (int, float) or not isfinite(captured)
+                or not 0 <= self.clock() - captured <= 1):
             self._clear('画面中断或过旧，等待新的采集画面。')
             return
         self.last_frame = captured
-        reader, engine, scope = self.reader, self.engine, self.scope
-        previous = self.token
+        engine, scope, generation = self.engine, self.scope, self.generation
+        load_reader, previous = self.reader, self.token
 
         def recognize():
+            try:
+                reader = load_reader()
+            except ValueError as exc:
+                return None, None, str(exc)
             obs = reader.observe(raw, captured)
             reason = obs['reason']
+            if obs['hand'] and obs['remaining']:
+                with self.hand_lock:
+                    if generation != self.generation:
+                        return None, None, ''
+                    hand = obs['hand']
+                    previous_run = self.hands.get(hand)
+                    if not previous_run or captured >= previous_run[0]:
+                        self.hands[hand] = (captured + obs['remaining'], generation)
+                    elif previous_run[1] != generation:
+                        return None, None, '本手已识别，避免重复计时或发送，请等下一手。'
             if not obs['ready'] or obs['actor'] != 'our' or not obs['hand'] or not obs['remaining']:
                 engine.cancel(reason)
                 return None, None, reason + ' · 未推荐。缺少模板时请补充本机校准。'
@@ -181,15 +211,14 @@ class LivePanel:
                 return None, None, '名士身份待核，请用目录全名重新校准。'
             fields = dict(**scope, actor='our', stage='pick', our=obs['our'], opponent=obs['opponent'],
                           banned_our=obs['ban_our'], banned_opponent=obs['ban_opponent'])
-            token = engine.observe(str(obs['hand']), obs['remaining'], fields, observed_at=captured)
-            view = engine.view(token) if token and token != previous else None
-            if view:
-                view['observation'] = obs
-            return token, view, f"我方第 {obs['hand']} 手已结束或局面有变。"
+            token = engine.observe(str(obs['hand']), obs['safe_remaining'], fields, observed_at=captured)
+            if token and token == previous and not engine.check(token):
+                return None, None, '版本或依据变更'
+            return token, obs, f"我方第 {obs['hand']} 手已结束或局面有变。"
 
         self._work(recognize)
 
-    def _work(self, task):
+    def _work(self, task, *, painting=False):
         generation, events = self.generation, self.events
         self.busy = True
 
@@ -198,14 +227,14 @@ class LivePanel:
                 result = task()
             except Exception:
                 result = None, None, '无法核实本手，请检查输入和本机校准。'
-            events.put((generation, result))
+            events.put((generation, painting, result))
 
         self.job('live-' + uuid4().hex, work)
 
     def _poll(self):
         while True:
             try:
-                generation, (token, view, message) = self.events.get_nowait()
+                generation, painting, (token, data, message) = self.events.get_nowait()
             except Empty:
                 break
             if generation != self.generation:
@@ -216,12 +245,22 @@ class LivePanel:
                 self._clear('采集画面失效，暂停提示。')
             elif not token:
                 self._clear(message)
-            elif view:
-                self.token = token
-                self._draw(view)
+            elif painting:
+                # A newer frame takes priority. Revalidate after its recognition.
+                if not self.feed or self.feed.empty():
+                    self.pending = None
+                    if token == self.token:
+                        self._receive(token, data)
+                    else:
+                        self.token = token
+                        self._draw(data)
+            elif token != self.token:
+                if self.token:
+                    self._clear('已换手，核对本手依据。', cancel=False)
+                self.pending = token, data
         if self.feed:
             self._read()
-        self._receive()
+        self._verify_pending()
         if self.token:
             token, engine = self.token, self.engine
             tick = engine.tick(token)
@@ -249,17 +288,20 @@ class LivePanel:
         elif record['reason']:
             self.status.set(record['reason'])
         allowed = (self.can_explain and not self.sent and remaining > 6
+                   and not (self.feed and (self.busy or not self.feed.empty()))
                    and self.endpoint.get().strip() and self.model.get().strip())
         self.send.state(['!disabled' if allowed else 'disabled'])
 
     def _send(self):
         token, engine = self.token, self.engine
         tick = engine.tick(token)
-        if self.sent or not tick or tick[0] <= 6:
+        if self.sent or not tick or tick[0] <= 6 or (self.feed and (self.busy or not self.feed.empty())):
             self.key.set('')
             self.send.state(['disabled'])
             return
         self.sent = True
+        if not self.feed:
+            self.simulation_sent_until = self.simulation_end
         self.send.state(['disabled'])
         endpoint, model, key = self.endpoint.get().strip(), self.model.get().strip(), self.key.get()
         self.key.set('')
@@ -267,32 +309,44 @@ class LivePanel:
         replies = self.replies
 
         def request():
-            view = None
-            try:
-                if engine.explain(token, consent=True, endpoint=endpoint, model=model, api_key=key):
-                    view = engine.view(token)
-            finally:
-                replies.put((token, view))
+            if engine.explain(token, consent=True, endpoint=endpoint, model=model, api_key=key):
+                replies.put(token)
 
         self.job('explain-' + token, request)
 
-    def _receive(self):
+    def _verify_pending(self):
+        if self.busy:
+            return
         while True:
             try:
-                token, view = self.replies.get_nowait()
+                reply = self.replies.get_nowait()
             except Empty:
-                return
-            if token != self.token or not view or not view['explanation']:
-                continue
-            tick = self.engine.tick(token)
-            if not tick or tick[0] <= 6 or not self.title.winfo_viewable():
-                continue
-            self.explanation.set(view['explanation'])
-            self.page.update_idletasks()
-            if self.engine.displayed(token, explanation=True):
-                self.status.set('短解释已核验 · 保留本地顺序。')
-            else:
-                self.explanation.set('')
+                break
+            if reply == self.token and not self.pending:
+                self.pending = reply, None
+        if not self.pending:
+            return
+        token, observation = self.pending
+        engine = self.engine
+
+        def verify():
+            view = engine.view(token)
+            if view and observation:
+                view['observation'] = observation
+            return token if view else None, view, '版本或依据已变化，本手暂停提示。'
+
+        self._work(verify, painting=True)
+
+    def _receive(self, token, view):
+        tick = self.engine.tick(token)
+        if not tick or tick[0] <= 6 or not view['explanation'] or not self.title.winfo_viewable():
+            return
+        self.explanation.set(view['explanation'])
+        self.page.update_idletasks()
+        if self.engine.displayed(token, explanation=True):
+            self.status.set('短解释已核验 · 保留本地顺序。')
+        else:
+            self.explanation.set('')
 
     def _draw(self, view):
         if not self.engine.tick(self.token):
@@ -300,7 +354,7 @@ class LivePanel:
             return
         if self.sent or self.can_explain:
             self.key.set('')
-        self.sent = False
+        self.sent = not self.feed and self.clock() < self.simulation_sent_until
         if self.feed:
             obs = view['observation']
             self.mode.set(f"实战读屏 · 我方左侧 · 第 {obs['hand']} 手")
@@ -321,6 +375,7 @@ class LivePanel:
             self._clear('本手已结束或提示不可见')
 
     def _clear(self, message, *, cancel=True):
+        self.pending = None
         if cancel and self.engine:
             self.engine.cancel(message)
         if self.token or not self.feed:

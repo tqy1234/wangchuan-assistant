@@ -62,8 +62,26 @@ def _layout(image):
 
 def _load(path):
     profile = json.loads(path.read_text(encoding="utf-8"))
-    if profile["version"] != 1 or profile["left_applies_to"] not in ("our", "opponent"):
+    if (not isinstance(profile, dict) or type(profile.get("version")) is not int
+            or profile["version"] != 1 or profile.get("left_applies_to") not in ("our", "opponent")
+            or not isinstance(profile.get("samples"), dict)):
         raise ValueError("校准版本或禁用范围不明")
+    allowed = {"clock": {str(i) for i in range(1, 11)}, "confirm": {"our"},
+               "marker": {"hidden"}, "empty": {"empty"}}
+    for kind, (width, height) in _SIZE.items():
+        samples = profile["samples"].get(kind)
+        if not isinstance(samples, list):
+            raise ValueError("校准样本缺失")
+        for sample in samples:
+            if not isinstance(sample, list) or len(sample) != 2:
+                raise ValueError("校准样本损坏")
+            label, data = sample
+            length = width * height * (2 if kind == "clock" else 6)
+            if (not isinstance(label, str) or not label.strip()
+                    or (kind in allowed and label not in allowed[kind])
+                    or not isinstance(data, str) or len(data) != length
+                    or len(bytes.fromhex(data)) * 2 != length):
+                raise ValueError("校准标注或图像数据损坏")
     return profile
 
 
@@ -158,6 +176,8 @@ class LiveVision:
         previous, self.previous = self.previous, None
         unknown = dict(ready=False, hand=None, remaining=None, actor="unknown",
                        our=[], opponent=[], ban_our=[], ban_opponent=[])
+        if type(captured_at) not in (int, float) or not math.isfinite(captured_at):
+            return dict(unknown, reason="采集时间无效")
         if self.samples is None:
             return dict(unknown, reason=self.error)
         try:
@@ -168,14 +188,20 @@ class LiveVision:
                 result = self._read(image)
         except ValueError as exc:
             return dict(unknown, reason=str(exc))
-        except (OSError, TypeError, AttributeError):
+        except (OSError, TypeError, AttributeError, Image.DecompressionBombError):
             return dict(unknown, reason="无法读取游戏画面")
         key = tuple((k, str(v)) for k, v in result.items() if k != "remaining")
-        self.previous = captured_at, key, result["remaining"]
+        # A displayed integer can be rounded up by almost a second. The
+        # corroborating frame is not the start of a fresh countdown.
+        end = captured_at + result["remaining"] - 1
+        ready = False
         if previous and 0 < captured_at - previous[0] <= .6 and previous[1] == key and (
                 previous[2] - result["remaining"] in (0, 1)):
-            return dict(result, ready=True, reason="")
-        return dict(result, ready=False, reason="等待下一帧确认")
+            end = min(end, previous[3])
+            ready = end > captured_at
+        self.previous = captured_at, key, result["remaining"], end
+        return dict(result, ready=ready, safe_remaining=max(0, end - captured_at),
+                    reason="" if ready else "本手即将结束" if end <= captured_at else "等待下一帧确认")
 
 
 def open_calibration(parent, profile_path, *, source=None):

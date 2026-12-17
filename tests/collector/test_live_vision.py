@@ -1,7 +1,9 @@
 """Public local calibration and frame-observation contract, no game assets."""
 import io
+import json
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -66,6 +68,17 @@ class LiveVisionTest(unittest.TestCase):
         self.assertEqual((result["our"], result["opponent"]), (["A"], ["B"]))
         self.assertEqual((result["ban_our"], result["ban_opponent"]), (["D"], ["C"]))
 
+    def test_integer_clock_keeps_the_earliest_safe_expiry(self):
+        self.teach(frame())
+        self.teach(frame("8"), remaining=8)
+        reader = LiveVision(self.profile)
+        reader.observe(frame(), 3.0)
+        for at in (3.2, 3.5, 3.8):
+            obs = reader.observe(frame(), at)
+            self.assertEqual(obs["remaining"], 9)
+            self.assertAlmostEqual(obs["safe_remaining"] + at, 11.0)
+        self.assertAlmostEqual(reader.observe(frame("8"), 3.9)["safe_remaining"], 7.0)
+
     def test_unknown_clock_cannot_be_taught_as_a_fresh_ten_seconds(self):
         with self.assertRaises(ValueError):
             self.teach(frame(""), remaining=10)
@@ -103,6 +116,17 @@ class LiveVisionTest(unittest.TestCase):
         self.assertFalse(reader.observe(frame(), 12.6)["ready"])
         self.assertFalse(reader.observe(frame(), 12.6)["ready"])
 
+    def test_corrupt_profile_cannot_extend_the_game_clock_or_crash_the_reader(self):
+        self.teach(frame())
+        original = self.profile.read_text(encoding="utf-8")
+        for kind, label in (("clock", "11"), ("ban", []), ("confirm", "opponent")):
+            profile = json.loads(original)
+            profile["samples"][kind][0][0] = label
+            self.profile.write_text(json.dumps(profile), encoding="utf-8")
+            reader = LiveVision(self.profile)
+            reader.observe(frame(), 1)
+            self.assertFalse(reader.observe(frame(), 1.2)["ready"], kind)
+
     def test_conflicting_card_labels_and_absent_profile_do_not_emit_a_hand(self):
         self.assertFalse(LiveVision(self.profile).observe(frame(), 1)["ready"])
         self.teach(frame())
@@ -125,6 +149,14 @@ class LiveVisionTest(unittest.TestCase):
         source = self.profile.with_suffix(".png")
         frame().save(source)
         panel = open_calibration(root, self.profile, source=source)
+        def wait_for(done):
+            until = time.monotonic() + 3
+            while not done() and time.monotonic() < until:
+                root.update()
+                time.sleep(.01)
+            self.assertTrue(done(), panel.status.get())
+
+        wait_for(lambda: len(panel.names) == 4)
         panel.seconds.set("9")
         panel.scope.set("对方")
         for field, name in zip(panel.names, ["刘邦", "勾践", "李白", "杜甫"]):
@@ -133,6 +165,7 @@ class LiveVisionTest(unittest.TestCase):
         self.assertFalse(self.profile.exists())
         panel.confirmed.set(True)
         panel.save.invoke()
+        wait_for(lambda: "已保存" in panel.status.get())
         self.assertTrue(self.profile.exists(), panel.status.get())
         self.assertNotIn(str(source), self.profile.read_text(encoding="utf-8"))
         reader = LiveVision(self.profile)
