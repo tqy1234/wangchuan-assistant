@@ -1,5 +1,6 @@
 """Native countdown and visibility checks with an isolated workspace."""
 import gc
+from io import BytesIO
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
@@ -13,6 +14,8 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'backend/src'))
 
+from wangchuan_collector.keyframes import KeyframeRecorder
+from wangchuan_collector.store import Store
 from wangchuan_collector.gui_layout import ScrollPage, setup_style
 from wangchuan_research.trial_gui import TrialPanel
 from wangchuan_research.workspace import ResearchWorkspace
@@ -33,9 +36,12 @@ class LiveWindowTests(unittest.TestCase):
         self.jobs, self.errors = [], []
         self.root.report_callback_exception = lambda *args: self.errors.append(args[1])
         self.now = 50.
+        self.store = Store(Path(self.tmp.name) / 'collector')
+        self.recorder = KeyframeRecorder(self.store, None, clock=lambda: self.now)
         page = ScrollPage(self.root)
         page.pack(fill='both', expand=True)
-        self.trial = TrialPanel(page.body, self.workspace, self.job, lambda _: None, clock=lambda: self.now)
+        self.trial = TrialPanel(page.body, self.workspace, self.job, lambda _: None, recorder=self.recorder,
+                                clock=lambda: self.now)
         self.trial.tabs.select(3)
         self.root.update()
         self.live = self.trial.live
@@ -60,6 +66,10 @@ class LiveWindowTests(unittest.TestCase):
         self.trial.close()
         for thread in self.jobs:
             thread.join(4)
+        self.recorder.stop()
+        if self.recorder.thread:
+            self.recorder.thread.join(3)
+        self.store.close()
         self.workspace.close()
         self.root.destroy()
         self.tmp.cleanup()
@@ -76,6 +86,55 @@ class LiveWindowTests(unittest.TestCase):
         panel.start.invoke()
         self.assertIn('采集', panel.status.get())
         self.assertFalse(panel.headline.get())
+
+    def test_real_capture_with_calibrated_frames_filters_bans_and_hides_on_stall(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from test_live_vision import frame
+        from wangchuan_collector.live_vision import calibrate
+
+        image = frame()
+        calibrate(self.workspace.directory / 'live-vision.json', image, remaining=9,
+                  our=['李白'], opponent=['杜甫'], left_ban='刘邦', right_ban='刘禹锡',
+                  left_applies_to='opponent')
+        self.trial.versions.book.confirm('国服', 'target', '2025-09-30T00:00:00+08:00', '测试核实')
+        self.trial.versions.render()
+        stream = BytesIO()
+        image.save(stream, 'PNG')
+        gate = threading.Event()
+        panel = self.live
+
+        class Device:
+            def screenshot(device, _):
+                gate.wait(2)
+                gate.clear()
+                self.now += .2
+                return stream.getvalue()
+
+        self.recorder.adb = Device()
+        self.recorder.start('test')
+        try:
+            panel.pool.set('李白、刘禹锡、刘邦')
+            panel.start.invoke()
+            gate.set()
+            self.wait(lambda: '下一帧' in panel.status.get())
+            self.assertFalse(panel.headline.get())
+            gate.set()
+            self.wait(lambda: '刘邦' in panel.summary.get())
+            self.assertNotIn('刘禹锡', panel.summary.get())
+            self.assertNotIn('李白', panel.summary.get())
+            self.assertIn('实战', panel.mode.get())
+            self.assertIn('第 2 手', panel.mode.get())
+            self.assertIn('我方已锁定 李白', panel.observation.get())
+            self.assertIn('我方禁选 刘禹锡', panel.observation.get())
+            self.assertNotIn('虚构', panel.summary.get())
+            self.now += 1.1
+            self.wait(lambda: not panel.summary.get())
+            self.assertFalse(panel.headline.get())
+            self.assertFalse(panel.observation.get())
+            self.assertTrue(panel.send.instate(['disabled']))
+        finally:
+            self.recorder.stop()
+            gate.set()
 
     def test_confirmed_explanation_is_single_use_and_cannot_change_the_ranking(self):
         calls = []

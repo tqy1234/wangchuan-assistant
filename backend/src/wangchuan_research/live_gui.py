@@ -26,6 +26,7 @@ class LivePanel:
         self.events = Queue()
         self.replies = Queue()
         self.sent = self.can_explain = False
+        self.observation = tk.StringVar(page)
         self.explanation = tk.StringVar(page)
         self.generation = 0
         self.token = self.overlay = None
@@ -79,7 +80,8 @@ class LivePanel:
         row = _row(parent)
         ttk.Label(row, textvariable=self.mode, style='Section.TLabel').pack(side='left')
         ttk.Label(row, textvariable=self.countdown, style='Section.TLabel', foreground='#344cb4').pack(side='right')
-        for var, style in ((self.headline, 'Brand.TLabel'), (self.summary, 'Paper.TLabel'), (self.explanation, 'Paper.TLabel'),
+        for var, style in ((self.headline, 'Brand.TLabel'), (self.observation, 'Note.TLabel'),
+                           (self.summary, 'Paper.TLabel'), (self.explanation, 'Paper.TLabel'),
                            (self.status, 'Note.TLabel')):
             label = ttk.Label(parent, textvariable=var, style=style, wraplength=480, justify='left')
             label.pack(anchor='w', fill='x', pady=2)
@@ -152,7 +154,7 @@ class LivePanel:
         if not self.recorder.active:
             self.stop('采集已停止')
             return
-        if self.last_frame is not None and self.clock() - self.last_frame > 1:
+        if self.token and self.last_frame is not None and self.clock() - self.last_frame > 1:
             self._clear('画面超过 1 秒未更新，暂停提示。')
         if self.busy:
             return
@@ -181,6 +183,8 @@ class LivePanel:
                           banned_our=obs['ban_our'], banned_opponent=obs['ban_opponent'])
             token = engine.observe(str(obs['hand']), obs['remaining'], fields, observed_at=captured)
             view = engine.view(token) if token and token != previous else None
+            if view:
+                view['observation'] = obs
             return token, view, f"我方第 {obs['hand']} 手已结束或局面有变。"
 
         self._work(recognize)
@@ -297,12 +301,21 @@ class LivePanel:
         if self.sent or self.can_explain:
             self.key.set('')
         self.sent = False
+        if self.feed:
+            obs = view['observation']
+            self.mode.set(f"实战读屏 · 我方左侧 · 第 {obs['hand']} 手")
+            labels = (('our', '我方已锁定'), ('opponent', '对方已锁定'),
+                      ('ban_our', '我方禁选'), ('ban_opponent', '对方禁选'))
+            self.observation.set('　'.join(title + ' ' + ('、'.join(obs[key]) or '无')
+                                          for key, title in labels))
         self.can_explain = bool(view['context'])
         self.explanation.set('')
         _put(self.payload, json.dumps(view['context'], ensure_ascii=False, indent=2) if self.can_explain else '')
         self.headline.set('　'.join(view['candidates']) or '暂无排序')
         self.summary.set(view['summary'])
         self.status.set('离线 · 仅供参考，由你操作。')
+        self.page.update_idletasks()
+        self.page.master.configure(height=self.page.winfo_reqheight())
         self.page.update_idletasks()
         if not self.title.winfo_viewable() or not self.engine.displayed(self.token):
             self._clear('本手已结束或提示不可见')
@@ -316,7 +329,9 @@ class LivePanel:
         self.sent = self.can_explain = False
         self.explanation.set('')
         self.token = None
-        for var in (self.headline, self.summary, self.countdown):
+        if self.feed:
+            self.mode.set('实战读屏 · 我方左侧')
+        for var in (self.headline, self.summary, self.countdown, self.observation):
             var.set('')
         if not self.feed:
             self.simulate.state(['!disabled'])
