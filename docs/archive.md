@@ -42,3 +42,29 @@ print(bucket.restore(approved, Path("/path/to/another-empty-directory")))
 ```
 
 上传每个对象前后会读取远端字节校验 SHA，已有正确对象跳过。断网、权限错误或读回不符会抛出异常，排除故障后使用同一清单重试。远端恢复需要临时空间容纳整份下载。单个对象使用一次 PutObject，超出服务限制时停止。
+
+## 腾讯云 COS 合成演练
+
+在仓库根目录运行以下命令。默认仅在临时目录生成一份合成 SQLite 主库和一张 2×2 PNG，归档并恢复到新目录，退出时清理临时文件。不读取云配置，不接受真实资料路径。离线成功时 `mode=offline` 且 `uploaded=false`。
+
+```sh
+export PYTHONPATH=backend/src
+python -m wangchuan_research.archive_cos
+python -m pytest -q backend/tests/test_archive_cos.py
+```
+
+已用模拟客户端和官方 Python SDK 1.9.47 配合模拟响应离线验证。未安装可选 SDK 时跳过 SDK 接口测试。**尚未在真实桶验证权限、费用或恢复**。操作前确认目标、地域和预算，使用专用私有桶。程序不会创建桶、修改桶配置或删除云端对象。重跑会跳过正确的对象，补写缺失或损坏的合成对象。请求、存储和下载可能产生费用。开启版本控制的桶还可能保留旧版本。
+
+获授权后，在独立环境安装 `cos-python-sdk-v5==1.9.47`。用本机密钥管理工具注入环境变量 `COS_BUCKET`（含 APPID 后缀）、`COS_REGION`、`COS_SECRET_ID`、`COS_SECRET_KEY`。使用临时凭证时同时提供 `COS_TOKEN`。不要把密钥写入命令行、仓库或日志。按下列顺序分别运行。
+
+```sh
+# 联网只读预检，只检查桶 ACL 和桶策略
+python -m wangchuan_research.archive_cos --preflight
+# 获准写入合成对象后运行
+python -m wangchuan_research.archive_cos --cloud-synthetic
+```
+
+- 预检需要 `cos:GetBucketACL` 和 `cos:GetBucketPolicy`。只接受所有者独占的私有 ACL。桶策略仅接受明确的 404 `NoSuchBucketPolicy` 或可解析且只包含拒绝规则的受支持格式。授权不明、公开、策略含允许规则或读取失败时停止。预检无法审计账号全部 CAM 权限，也不能证明对象读写已获授权。参见腾讯云 [访问控制](https://cloud.tencent.com/document/product/436/44355)和[存储桶策略](https://cloud.tencent.com/document/product/436/85935)。
+- 完整演练还需仅对 `wangchuan/synthetic/v1/*` 授予 `cos:GetObjectACL`、`cos:GetObject`、`cos:PutObject` 及随写入指定私有 ACL 所需的 `cos:PutObjectACL`。限定前缀供该演练独占。程序只将明确的 404 `NoSuchKey` 视为对象缺失。拒绝访问时先排查权限，勿开放公共访问。
+- 使用带证书校验的 HTTPS。每次写入要求私有 ACL 和 SSE-COS AES256，检查写入与读取响应的加密头、对象授权和实际字节 SHA-256。数据库和图像均通过后才提交清单。随后复查桶权限，另行下载清单和对象，核对哈希、数据库完整性及帧映射，并恢复到新空目录。
+- 云端回执中 `written` 统计本次确认写入的次数（含清单），`verified_objects` 不含清单。只有 `uploaded=true`、`readback=true`、`restored=true` 且 `failed=[]` 才表示完整通过。失败返回非零退出码，按 `failed` 提示的阶段排查，可能已有部分合成对象写入。真实资料上传仍需另行确认。
