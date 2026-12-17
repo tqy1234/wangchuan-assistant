@@ -39,6 +39,7 @@ jobs:
       - run: python -I tests/collector/test_trial_gui.py
       - run: python -I tests/collector/test_live_vision.py
       - run: python -I tests/collector/test_live_gui.py
+      - run: python -I tests/collector/test_live_replay.py
       - run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name WangchuanCollector --paths backend/src --add-data "backend/src/wangchuan/data/catalog.json:wangchuan/data" tools/run_collector.py
       - name: Verify packaged offline replay and ten-second BP demo
         shell: pwsh
