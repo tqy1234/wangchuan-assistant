@@ -121,13 +121,19 @@ source_fingerprint绑定session_id、record_key、分组规则及有序来源帧
 
 POST /<random-capability>/api/manual-outcome只接受严格JSON对象：session_id、record_key、source_fingerprint、report_revision、report_sha256、record_revision、record_sha256、outcome、action_id。outcome仅win/loss/unknown，action_id为32位十六进制；请求最多4096字节、读取超时3秒，精确Host与同源Origin检查。动作ID重复且请求相同则返回当前报告且不追加历史；冲突/过期返回409，页面必须刷新。此接口不访问取图控制、不调用模型，不接受自由SQL/文件路径。导出HTML没有写接口或能力令牌；report.json/analysis-context.json保留人工结果且旧分析版本失效。
 
-当前PNG-only采集v1与自动回传不携带上述人工事件；报告包可用于带回分析，不能交给v1采集包导入。未来结构化记录同步须另定版本，以collector_id/remote_session_id/remote_frame_id映射跨机ID，修订、来源指纹及幂等回执独立于图片上传。不得把整个SQLite作为网络同步单元。
+当前PNG-only采集v1与自动回传不携带上述人工事件。Windows本地复盘新增“导出记录JSON（无图）”，输出与报告ZIP里的report.json同一格式；两者均可由研究工作台导入，不是Mac v1原图采集包。导入核对report SHA，按稳定远端会话与candidate键幂等回收，collector_id可选（兼容旧报告且拒绝已知身份被替换或移除），保留frame ID/SHA，不采信外部路径、图可用状态或自动阵容。人报来源明确且没有失效标记的胜负按来源声明导入，不认为已被图证确认。旧修订、同修订分叉、含已收录候选突然消失的重分组报告拒绝，等待显式归并功能。未来结构化记录同步须另定版本，以collector_id/remote_session_id/remote_frame_id映射跨机ID，修订、来源指纹及幂等回执独立于图片上传。不得把整个SQLite作为网络同步单元。
 
 ## 媒体派生预览
 
 在线报告的图片链接指向原PNG，img预览使用640×360以内JPEG。JPEG在reports/previews中按本地来源stat与预览版本生成可重建键，缓存JPEG预算64MiB、解码串行；预览缓存键不是证据SHA，推理/审核引用仍以原图或明确的裁剪SHA为准。淘汰不触碰images、待传数据或报告保留标记。报告ZIP仍打包原PNG，不把派生JPEG替换成v1证据。正式PNG预算、诊断预算、缩略缓存、DB/WAL和导出空间分别计数，不能把任一预算当成整个进程内存或总磁盘上限。
 
-## 下一阶段：结构化记录与BP决策契约（2026-12-14，尚未实现）
+### M1首段：已实现的图像提案与本地审核（2026-12-16）
+
+在研究页选案例、配置素材根（Mac runtime-data、解压报告的media父目录或采集器数据目录）。只从当前案例绑定的对决帧解析单张PNG，逐SHA核对，媒体当前未就绪不冒充已验证。显式点击读图并配置支持图像的兼容模型，才发送单张十卡拼图；只裁两侧卡面，不发送完整原图、原路径或结果。模型返回两侧物理槽位及可见名/null，保留原图SHA、像素框、缩放版式、拼图SHA和模型请求上下文；这是尚未审核的提案，不代表确认事实。未配置模型/缺图明确降级；人审仍可手工输入。
+
+研究库按独立来源基线和本地人审事件推导当前案例。保存人工字段须匹配当前本地修订；同来源的无关更新保留本地审核，双方对同字段冲突则退到待复核，来源帧指纹变化不重新套旧审核。物理槽名可空，本地手填没有经过确认的规范ID或帧证明就保持空ID/空证明；模型提案另有区域出处，不能代替人工确认。修订推进现有报告/分析版本，旧分析不作当前结果。只覆盖对决名单、我方侧、模式与胜负；不补Ban、锁定手数、对手身份或边界。无云接口、自动同步或归档删除行为。
+
+## 下一阶段：结构化记录与BP决策契约（设计，按上节核对局部实现）
 
 本节不扩展现有v1帧接口、local-session-report/schema 1或当前只接受post_match_review的分析校验器。对象职责和M1—M3验收以architecture“历史驱动BP智能体”为准，以下规定新契约必须满足的可执行检查。
 

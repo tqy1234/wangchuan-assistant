@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 import sqlite3
 from threading import RLock
+from . import case_edits
 
 
 def _json(value):
@@ -130,6 +131,7 @@ def _evidence(raw):
         if wrapper.get("status") == "confirmed":
             walk(wrapper.get("value"), key, True)
     walk(raw.get("result_proposals", []), "result_proposal", False)
+    walk(raw.get("source_frames", []), "collector_source", False)
     out = list(refs.values())
     for index, ref in enumerate(out, 1):
         if ref["sequence"] is None:
@@ -147,7 +149,7 @@ def _projection(raw):
     missing = list(raw.get("missing", []))
     warnings = ["lifecycle_unknown", "media_availability_not_checked"]
     if not mapped:
-        missing.append("our_screen_side")
+        missing.extend(("our_screen_side", "lineup_our", "lineup_opponent", "bans", "pick_order"))
     for role, screen in (("our", side), ("opponent", other)) if mapped else ():
         player = raw.get("players", {}).get(screen, {})
         players[role] = deepcopy(player) if player.get("status") == "confirmed" else None
@@ -159,6 +161,8 @@ def _projection(raw):
                 continue
             if kind == "lineup":
                 lineup[role] = deepcopy(values)
+                if len(values) != 5 or any(not isinstance(v, dict) or not v.get('name') for v in values):
+                    missing.append('lineup_' + role)
             else:
                 for value in values:
                     item = deepcopy(value)
@@ -169,6 +173,8 @@ def _projection(raw):
                         if item.get("order_status") == "unknown" or not item.get("pick_no"):
                             missing.append("pick_order_" + role)
                     (bans if kind == "ban" else picks).append(item)
+    if any(value is None for value in players.values()):
+        missing.append('player_identity')
     evidence = _evidence(raw)
     if any(e["sequence_status"] == "candidate" for e in evidence):
         warnings.append("evidence_sequence_is_source_order_candidate")
@@ -177,10 +183,16 @@ def _projection(raw):
     if boundary != "confirmed":
         missing.append("confirmed_boundary")
     result, mode = _field(raw, "result"), _field(raw, "mode")
-    if result["status"] != "confirmed":
-        missing.append("result")
-    if mode["status"] != "confirmed":
-        missing.append("mode")
+    if result['status'] != 'confirmed':
+        missing.append('result')
+    else:
+        missing = [m for m in missing if m != 'result']
+    if mode['status'] != 'confirmed':
+        missing.append('mode')
+    else:
+        missing = [m for m in missing if m != 'mode']
+    if mapped and all(len(lineup[r]) == 5 and all(x.get('name') for x in lineup[r]) for r in ('our', 'opponent')):
+        missing = [m for m in missing if m not in ('lineup', 'lineup_left', 'lineup_right', 'lineup_our', 'lineup_opponent')]
     # Keep the original result object (including manual_input/origin/source).
     # Do not create a source merely because a human entered a result.
     if isinstance(result.get("value"), dict):
@@ -196,7 +208,7 @@ def _projection(raw):
 
 def _quality(raw):
     fields = raw.get("fields", {})
-    return {"kind": "reviewed_match_records", "confirmed_fields": sum(
+    return {"kind": raw.get('source_kind', 'reviewed_match_records'), "confirmed_fields": sum(
             isinstance(v, dict) and v.get("status") == "confirmed" for v in fields.values()),
             "unknown_fields": sum(not isinstance(v, dict) or v.get("status") != "confirmed"
                                   for v in fields.values()),
@@ -236,6 +248,7 @@ class CaseStore(_SQLiteStore):
                 case_id TEXT NOT NULL, source_revision INTEGER NOT NULL, source_sha TEXT NOT NULL,
                 case_revision INTEGER NOT NULL, inputs_json TEXT NOT NULL,
                 PRIMARY KEY(case_id, source_revision, source_sha))""")
+            case_edits.install(db)
 
     def import_records(self, packet: dict, source_sha: str) -> dict:
         if (not isinstance(packet, dict) or packet.get("kind") != "match-records"
@@ -274,10 +287,15 @@ class CaseStore(_SQLiteStore):
                     raise ValueError("older source revision")
                 if revision == previous["revision"] and packet_sha != previous["packet_sha"]:
                     raise ValueError("same source revision has different content")
+            if packet.get('inputs', {}).get('source_kind') == 'collector_candidate_report':
+                prior_ids = {row[0] for row in db.execute('SELECT match_id FROM research_cases WHERE batch_id=?', (batch,))}
+                if prior_ids - seen:
+                    raise ValueError('candidate grouping changed; reconcile removed cases before import')
             for raw in records:
                 mid = raw["match_id"]
                 cid = "case_" + _sha([batch, mid])
                 old = db.execute("SELECT * FROM research_cases WHERE case_id=?", (cid,)).fetchone()
+                raw = case_edits.sync_source(db, cid, raw)
                 facts_sha, raw_json = _fact_sha(raw), _json(raw)
                 changed = old is None or old["facts_sha"] != facts_sha
                 version = (old["revision"] + int(changed)) if old else 1
@@ -297,6 +315,32 @@ class CaseStore(_SQLiteStore):
                 DO UPDATE SET revision=excluded.revision, packet_sha=excluded.packet_sha""",
                        (batch, revision, packet_sha))
         return counts
+
+    def review_fields(self, case_id, *, expected_revision, changes, reviewer):
+        _text(reviewer, 'reviewer')
+        if len(reviewer) > 100:
+            raise ValueError('reviewer too long')
+        with self._transaction() as db:
+            row = db.execute('SELECT * FROM research_cases WHERE case_id=?', (case_id,)).fetchone()
+            if row is None:
+                raise KeyError(case_id)
+            if type(expected_revision) is not int or row['revision'] != expected_revision:
+                raise ValueError('case revision changed; reload before review')
+            current = json.loads(row['raw_json'])
+            patch = case_edits.validate_changes(current, changes)
+            if case_edits.same_values(current, patch):
+                return {'case_id': case_id, 'revision': row['revision'], 'changed': False}
+            source = db.execute('SELECT * FROM research_case_sources WHERE case_id=?', (case_id,)).fetchone()
+            edit = case_edits.append_edit(db, case_id, source['epoch'], patch, reviewer)
+            updated = case_edits.compose(db, case_id, json.loads(source['raw_json']), source['epoch'])
+            revision = row['revision'] + 1
+            facts_sha = _fact_sha(updated)
+            latest = db.execute('SELECT source_sha FROM research_case_imports WHERE case_id=? ORDER BY rowid DESC LIMIT 1', (case_id,)).fetchone()
+            db.execute('UPDATE research_cases SET revision=?,facts_sha=?,raw_json=? WHERE case_id=?',
+                       (revision, facts_sha, _json(updated), case_id))
+            db.execute('INSERT INTO research_case_versions VALUES (?,?,?,?,?,?)',
+                       (case_id, revision, row['source_revision'], latest['source_sha'], facts_sha, _json(updated)))
+            return {'case_id': case_id, 'revision': revision, 'review_id': edit, 'changed': True}
 
     @staticmethod
     def _summary(row):
@@ -323,9 +367,15 @@ class CaseStore(_SQLiteStore):
                 item["inputs"] = json.loads(item.pop("inputs_json"))
             versions = [dict(r) for r in db.execute("""SELECT revision, source_revision,
                 source_sha, facts_sha FROM research_case_versions WHERE case_id=? ORDER BY revision""", (case_id,))]
-            return self._summary(row) | {"raw_record": json.loads(row["raw_json"]), "metadata": {
+            source = db.execute('SELECT * FROM research_case_sources WHERE case_id=?', (case_id,)).fetchone()
+            reviews = [dict(r) for r in db.execute('SELECT * FROM research_case_edits WHERE case_id=? ORDER BY rowid', (case_id,))]
+            for review in reviews:
+                review['changes'] = json.loads(review.pop('changes_json'))
+                review['source_current'] = review['source_epoch'] == source['epoch']
+            return self._summary(row) | {"raw_record": json.loads(row["raw_json"]), "source_record": json.loads(source['raw_json']), "metadata": {
                 "facts_sha256": row["facts_sha"], "source_sha": imports[-1]["source_sha"],
-                "sources": imports, "versions": versions}}
+                "sources": imports, "versions": versions, 'field_reviews': reviews,
+                'source_epoch': source['epoch'], 'source_conflicts': json.loads(source['conflicts_json'])}}
 
     def report(self, case_id) -> dict:
         case = self.get(case_id)

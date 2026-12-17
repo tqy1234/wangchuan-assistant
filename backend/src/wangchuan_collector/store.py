@@ -121,6 +121,48 @@ class Store:
         with self.lock:
             self.db.close()
 
+    def storage_usage(self, budget: int) -> dict:
+        """Approximate local breakdown. Only the recorder's PNG counter controls quota."""
+        with self.lock:
+            images = self.image_bytes
+            frames = dict(self.db.execute('SELECT path,acked FROM frames WHERE released=0'))
+        usage = dict(images=images, warning=images * 5 >= budget * 4, pending=0, retained=0,
+                     previews=0, database=0, exports=0, diagnostics=0, incomplete=False)
+
+        def unreadable(_error):
+            usage['incomplete'] = True
+
+        # File scans must not hold the queue lock or follow links to external archives.
+        for folder, dirs, files in os.walk(self.directory, onerror=unreadable):
+            base = Path(folder)
+            dirs[:] = [d for d in dirs if not (base / d).is_symlink()
+                       and not getattr(os.path, 'isjunction', lambda _: False)(base / d)]
+            for name in files:
+                path = base / name
+                rel = path.relative_to(self.directory)
+                if rel.parts[0] == 'images':
+                    acked = frames.get(rel.as_posix())
+                    if acked is None:
+                        continue
+                    category = 'retained' if acked else 'pending'
+                elif rel.parts[:2] == ('reports', 'previews'):
+                    category = 'previews'
+                elif rel.parts[0] in ('timeline', 'keyframe-timeline'):
+                    category = 'diagnostics'
+                elif name.lower().endswith(('.sqlite3', '.sqlite3-wal', '.sqlite3-shm', '.sqlite3-journal')):
+                    category = 'database'
+                elif name.lower().endswith('.zip'):
+                    category = 'exports'
+                else:
+                    continue
+                try:
+                    if not path.is_symlink():
+                        usage[category] += path.stat().st_size
+                except OSError as error:
+                    unreadable(error)
+        usage['staged'] = max(0, images - usage['retained'] - usage['pending'])
+        return usage
+
     def config(self) -> dict:
         with self.lock:
             path = self.directory / "config.json"
@@ -315,7 +357,9 @@ class Store:
                 self.db.execute("INSERT OR IGNORE INTO replay_retention VALUES (?)", (session['id'],))
                 rows = self.db.execute("SELECT * FROM frames WHERE session_id=? ORDER BY sequence",
                                        (session['id'],)).fetchall()
-                result.append(({k: session[k] for k in ('id', 'started_at', 'ended_at', 'state')},
+                snapshot = {k: session[k] for k in ('id', 'started_at', 'ended_at', 'state')}
+                snapshot['collector_id'] = self.collector_id
+                result.append((snapshot,
                     [{k: row[k] for k in ('frame_id', 'session_id', 'sequence', 'captured_at',
                      'elapsed_ms', 'path', 'sha256', 'page_hint', 'released')} for row in rows]))
             return result

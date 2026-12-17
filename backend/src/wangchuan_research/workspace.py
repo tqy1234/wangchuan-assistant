@@ -19,6 +19,7 @@ from wangchuan_collector.analysis_service import AnalysisService
 from wangchuan_collector.replay_store import ReplayStore
 from wangchuan_replay.records import digest
 from .cases import CaseStore, _SQLiteStore, _json
+from .collector_cases import report_packet
 from .feedback import FeedbackStore
 from .knowledge import KnowledgeStore
 from .providers import OfflineProvider, CompatibleModelProvider
@@ -38,6 +39,7 @@ class ResearchWorkspace:
         self.sources = SourceSyncService(self.knowledge, adapters)
         self.source_ids = register_defaults(self.knowledge)
         self._state_lock = threading.RLock()
+        self._vision_job_lock = threading.Lock()
         with self.jobs._transaction() as db:
             db.execute('''CREATE TABLE IF NOT EXISTS jobs (
                 id TEXT PRIMARY KEY, job_key TEXT UNIQUE NOT NULL, kind TEXT NOT NULL,
@@ -74,7 +76,7 @@ class ResearchWorkspace:
         try:
             result = work()
             state = 'blocked' if isinstance(result, dict) and result.get('status') in (
-                'tool_unavailable', 'metadata_only', 'restricted', 'error') else 'success'
+                'tool_unavailable', 'metadata_only', 'restricted', 'error', 'needs_model', 'needs_media') else 'success'
             with self.jobs._transaction() as db:
                 db.execute('UPDATE jobs SET status=?,result=? WHERE id=?', (state, _json(result), jid))
             return result
@@ -98,12 +100,17 @@ class ResearchWorkspace:
         if len(raw) > 32 * 1024 * 1024:
             raise ValueError('对局文件超过 32 MiB')
         packet = json.loads(raw)
+        collector_report = packet.get('kind') == 'local-session-report'
+        if collector_report:
+            packet = report_packet(packet)
         def work():
             counts = self.cases.import_records(packet, hashlib.sha256(raw).hexdigest())
             # Local-only hint; never sent to inference or exported.
             root = path.parent.parent
             if path.parent.name == 'match-records' and (root / 'evidence').is_dir():
                 self._set('media:' + packet['batch_id'], str(root.resolve()))
+            elif collector_report and (path.parent / 'media').is_dir():
+                self._set('media:' + packet['batch_id'], str(path.parent.resolve()))
             return counts
         return self._task('import_cases', [], work)
 
@@ -136,8 +143,8 @@ class ResearchWorkspace:
 
     def _context(self, case_id, version):
         report = self._report(case_id)
-        names = [unit.get('name', '') for record in report['records']
-                 for side in ('our', 'opponent') for unit in record['lineup'][side] if isinstance(unit, dict)]
+        names = [unit['name'] for record in report['records'] for side in ('our', 'opponent')
+                 for unit in record['lineup'][side] if isinstance(unit, dict) and isinstance(unit.get('name'), str)]
         knowledge = self.knowledge.provider(version, query=' '.join(names))
         context = self.analysis.prepare(report['session_id'], knowledge=knowledge, knowledge_version=version)
         active = self._active(version)
@@ -167,7 +174,80 @@ class ResearchWorkspace:
             version = self._version()
             context = self._context(case_id, version)
             analysis = self.reports.analysis_for_context(context['context_sha256'])
-            return {'case': case, 'report': self.reports.get(context['session_id']), 'analysis': analysis}
+            proposal = self._setting('field-proposal:' + case_id)
+            if proposal:
+                proposal['stale'] = (proposal['source_case_revision'] != case['revision']
+                                     or proposal['source_facts_sha256'] != case['metadata']['facts_sha256'])
+            return {'case': case, 'report': self.reports.get(context['session_id']), 'analysis': analysis,
+                    'field_proposal':proposal, 'media_configured':bool(self._setting('media:' + case['batch_id']))}
+
+    def set_media_root(self, case_id, path):
+        case = self.cases.get(case_id)
+        root = Path(path).expanduser().resolve()
+        if not root.is_dir():
+            raise ValueError('素材目录不存在')
+        self._set('media:' + case['batch_id'], str(root))
+        return {'case_id': case_id, 'status': 'success'}
+
+    def source_image_path(self, case_id):
+        from .vision_media import resolve_image
+        case = self.cases.get(case_id)
+        root = self._setting('media:' + case['batch_id'])
+        refs = self.cases.report(case_id)['records'][0]['evidence']
+        frame = next((r for r in refs if r.get('page_hint') == 'versus'), None)
+        if not root or not frame:
+            raise FileNotFoundError('请设置素材目录，并选择有对决页来源的案例')
+        path, _ = resolve_image(root, case['raw_record']['session_id'], frame)
+        return path
+
+    def review_case(self, case_id, *, expected_revision, changes, reviewer):
+        def work():
+            with self._state_lock:
+                receipt = self.cases.review_fields(case_id, expected_revision=expected_revision,
+                                                   changes=changes, reviewer=reviewer)
+                self._report(case_id)  # Reuse the existing revision and analysis invalidation bridge.
+                return receipt
+        return self._task('review_case', [], work)
+
+    def extract_case(self, case_id, *, endpoint='', model='', api_key='', provider=None):
+        if not self._vision_job_lock.acquire(blocking=False):
+            raise ValueError('已有一项对决读图任务正在运行')
+        try:
+            return self._extract_case(case_id, endpoint=endpoint, model=model, api_key=api_key, provider=provider)
+        finally:
+            self._vision_job_lock.release()
+
+    def _extract_case(self, case_id, *, endpoint, model, api_key, provider):
+        from .vision_media import card_sheet
+        from .vision_provider import CompatibleVisionProvider, PROMPT_VERSION, validate_slots
+        case = self.cases.get(case_id)
+        if provider is None and not endpoint.strip():
+            return self._task('extract_fields', [], lambda: {'status':'needs_model', 'case_id':case_id})
+        root = self._setting('media:' + case['batch_id'])
+        refs = self.cases.report(case_id)['records'][0]['evidence']
+        frame = next((r for r in refs if r.get('page_hint') == 'versus'), None)
+        if not root or not frame:
+            return self._task('extract_fields', [], lambda: {'status':'needs_media', 'case_id':case_id})
+        try:
+            manifest, jpeg, _ = card_sheet(root, case['raw_record']['session_id'], frame)
+        except FileNotFoundError:
+            return self._task('extract_fields', [], lambda: {'status':'needs_media', 'case_id':case_id})
+        request_id = digest(['fact_extraction', PROMPT_VERSION, manifest])
+        engine = provider or CompatibleVisionProvider(endpoint, model, api_key)
+        def infer():
+            result = engine.extract(manifest, jpeg, request_id=request_id)
+            validate_slots(result, request_id)
+            return result
+        result = self._task('extract_fields', [request_id, engine.name, endpoint, model], infer, cached=True)
+        slots = validate_slots(result, request_id)
+        current = self.cases.get(case_id)
+        proposal = {'case_id':case_id,'source_case_revision':case['revision'],
+            'source_facts_sha256':case['metadata']['facts_sha256'],'request_id':request_id,
+            'manifest':manifest,'slots':slots,'review_status':'proposed',
+            'model_used':result.get('model_used') is True,'engine':engine.name,
+            'applied_to_records':False,'stale':current['revision']!=case['revision']}
+        self._set('field-proposal:' + case_id, proposal)
+        return proposal
 
     def add_feedback(self, case_id, rating, reason):
         def work():

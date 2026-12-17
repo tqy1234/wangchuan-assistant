@@ -177,6 +177,19 @@ class LocalReplayChainTest(unittest.TestCase):
         finally:
             server.stop()
 
+    def test_lightweight_report_round_trip_keeps_collector_and_frame_references(self):
+        session = self.capture(['bp', 'versus', 'battle', 'battle'])
+        with tempfile.TemporaryDirectory() as out:
+            destination = Path(out) / 'report.json'
+            self.replay.export_records(session, destination)
+            report = json.loads(destination.read_text('utf-8'))
+            self.assertEqual(report, self.replay.report(session))
+            self.assertEqual(report['collector_id'], self.store.collector_id)
+            self.assertEqual([p.name for p in Path(out).iterdir()], ['report.json'])
+            self.assertEqual(report['records'][0]['evidence'][0]['sha256'], self.frames(session)[0]['sha256'])
+            with self.assertRaises(ValueError):
+                self.replay.export_records(session, self.root / 'report.json')
+
     def test_export_and_analysis_round_trip(self):
         session = self.capture(["bp", "versus", "battle", "battle"], end=False)
         self.replay.rebuild()

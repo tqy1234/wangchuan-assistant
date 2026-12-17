@@ -164,7 +164,7 @@ class TkCase(unittest.TestCase):
             status = '未开始'
             pages = Pages()
             timeline = SimpleNamespace(bytes=0)
-            policy = SimpleNamespace(budget_bytes=1024**3)
+            policy = SimpleNamespace(budget_bytes=len(raw) * 5 // 4)
             def start(self, device):
                 self.session_id = store.start_session('2026-12-07T10:00:00+00:00')
                 store.save_frame(self.session_id, raw, '2026-12-07T10:00:01+00:00', 1000, 'bp')
@@ -247,9 +247,13 @@ class TkCase(unittest.TestCase):
             view = observed['views']['main']
             view.nav['capture'].invoke()
             view.buttons['start'].invoke()
-            wait(lambda: recorder.active and view.buttons['start'].instate(['disabled']), report)
+            wait(lambda: recorder.active and view.buttons['start'].instate(['disabled'])
+                 and view.space_warning.get(), report)
         def report():
             view = observed['views']['main']
+            self.assertIn('80%', view.space_warning.get())
+            for category in ('待传', '已回传保留', '预览', '数据库', '诊断', '导出', '不含目录外'):
+                self.assertIn(category, view.space_status.get())
             self.assertTrue(view.device_box.instate(['disabled']))
             self.assertTrue(view.buttons['calibrate-screen'].instate(['!disabled']))
             view.buttons['calibrate-screen'].invoke()

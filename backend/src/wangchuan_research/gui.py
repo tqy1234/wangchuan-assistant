@@ -9,6 +9,9 @@ from pathlib import Path
 import queue
 import tkinter as tk
 from tkinter import filedialog, ttk
+import webbrowser
+
+from .field_review_gui import FieldReviewForm
 
 
 LABELS = {
@@ -159,13 +162,13 @@ class ResearchPanel:
                   style='Muted.TLabel', wraplength=630).pack(anchor='w', pady=(0, 10))
         top = self.row(host)
         self.button(top, 'refresh', '刷新研究数据', self.refresh)
-        self.button(top, 'import-cases', '导入已审核对局 JSON', self.import_cases)
+        self.button(top, 'import-cases', '导入对局／采集记录 JSON', self.import_cases)
         ttk.Label(host, textvariable=self.state, style='Muted.TLabel', wraplength=620).pack(anchor='w')
         self.notebook = ttk.Notebook(host)
         self.notebook.pack(fill='both', expand=True, pady=10)
-        source_host, review_host, self.case_tab, tasks_host = [ttk.Frame(self.notebook) for _ in range(4)]
+        source_host, review_host, self.case_tab, self.field_tab, tasks_host = [ttk.Frame(self.notebook) for _ in range(5)]
         for tab, name in ((source_host, '来源与材料'), (review_host, '知识审核'),
-                          (self.case_tab, '案例分析'), (tasks_host, '任务记录')):
+                          (self.case_tab, '案例分析'), (self.field_tab, '字段审核'), (tasks_host, '任务记录')):
             self.notebook.add(tab, text=name)
         source = self.section(source_host, '来源与原文',
             '默认未配置在线文字适配器。手动同步会报告 tool_unavailable 或来源未核验；可粘贴你有权使用的文字。')
@@ -190,23 +193,27 @@ class ResearchPanel:
         row = self.row(review)
         self.button(row, 'approve', '批准所选项', lambda: self.review(True))
         self.button(row, 'reject', '拒绝所选项', lambda: self.review(False))
-        cases = self.section(self.case_tab, '案例与分析', '只导入 match-records JSON 中已核对的事实。缺项、未知项与图片可用性仍需确认。')
+        cases = self.section(self.case_tab, '历史案例 · 离线事实检查', '此页未按对战版本隔离。在线文本分析请使用 BP 教练。导入不会自动确认阵容、局界或图片。')
         self.case_tree = self.table(cases, [('match', '对局'), ('revision', '版本'), ('missing', '待补项数')])
         self.case_tree.bind('<<TreeviewSelect>>', self.select_case)
         row = self.row(cases)
-        self.button(row, 'analyze', '分析所选案例', self.analyze)
+        self.button(row, 'analyze', '离线检查案例', self.analyze)
         self.button(row, 'export', '保存案例 ZIP', self.export)
-        self.button(row, 'model-options', '模型与版本设置', self.toggle_model_options)
+        self.button(row, 'model-options', '读图与历史设置', self.toggle_model_options)
+        self.button(row, 'edit-fields', '审核案例字段', lambda: self.notebook.select(self.field_tab))
         self.model_options = ttk.Frame(cases, style='Paper.TFrame')
-        self.field(self.model_options, '分析游戏版本', self.analysis_version)
+        self.field(self.model_options, '历史版本标签', self.analysis_version)
         self.field(self.model_options, '模型地址（可选）', self.endpoint)
         self.field(self.model_options, '模型名（可选）', self.model)
         self.key_entry = self.field(self.model_options, '密钥（仅当次）', self.api_key, secret=True)
-        ttk.Label(self.model_options, text='地址留空使用离线事实检查。填写地址后，点击分析会发送所选事实投影和已审知识文字，原图不发送。密钥仅当次使用，点击分析后清空。',
+        self.button(self.row(self.model_options), 'extract-fields', '生成对决读图提案', self.extract_fields)
+        ttk.Label(self.model_options, text='此处模型只用于读图。生成读图提案会发送十张卡面的拼图至所填服务，需支持图像输入；只提议名单，不自动保存字段。密钥仅当次使用。',
                   style='Note.TLabel', wraplength=610).pack(anchor='w', pady=8)
         self.case_text = self.text(cases, 5)
         self.analysis_text = self.text(cases, 12)
-        self.put(self.analysis_text, '选择案例后显示当前分析。未分析时可先运行离线基线。')
+        self.put(self.analysis_text, '历史分析未按对战版本隔离。在线文本分析请前往 BP 教练。')
+        self.field_form = FieldReviewForm(self.field_tab, self.reviewer, self.save_fields,
+            self.fill_field_proposal, self.choose_media, self.open_source_image)
         tasks = self.section(tasks_host, '研究任务记录')
         self.jobs_text = self.text(tasks, 4)
 
@@ -386,13 +393,14 @@ class ResearchPanel:
 
     def show_detail(self, detail):
         self.detail = detail
+        self.field_form.load(detail)
         case, report = detail['case'], detail['report']
         overview = {k: case.get(k) for k in ('case_id', 'match_id', 'revision', 'source_revision', 'source_quality', 'missing')}
         self.put(self.case_text, readable(overview) + '\n\n已审核事实与证据\n' + readable(report.get('records', []))
                  + '\n\n报告局限\n' + readable(report.get('limitations', [])))
         analysis = detail.get('analysis')
-        self.put(self.analysis_text, '当前分析\n' + readable(analysis) if analysis else
-                 '当前案例没有有效分析，或案例 / 知识版本已变化。点击分析可生成当前版本结果。')
+        self.put(self.analysis_text, '历史分析 · 未按对战版本隔离，不用于当前推荐\n' + readable(analysis) if analysis else
+                 '当前案例没有有效分析。可离线检查案例，在线文本分析请前往 BP 教练。')
 
     def select_policy(self, _event=None):
         policy = next((p for p in self.snapshot.get('policies', []) if p['id'] == self.selected(self.policy_tree)), None)
@@ -407,19 +415,21 @@ class ResearchPanel:
         policy = next((p for p in self.snapshot.get('policies', []) if p['id'] == self.selected(self.policy_tree)), None)
         allowed = {'approve': bool(self.selected(self.claim_tree)), 'reject': bool(self.selected(self.claim_tree)),
                    'analyze': bool(self.case_id), 'export': bool(self.case_id),
+                   'edit-fields': bool(self.detail), 'extract-fields': bool(self.detail),
                    'feedback': bool(self.case_id and self.detail and self.detail.get('analysis')),
                    'sync': bool(self.source_id()), 'import-text': bool(self.source_id()),
                    'evaluate': bool(policy), 'activate': bool(policy and policy['status'] == 'evaluated'),
                    'rollback': bool(self.snapshot.get('active'))}
         for key, button in self.buttons.items():
             button.configure(state='normal' if not (self.closed or self.busy) and allowed.get(key, True) else 'disabled')
+        self.field_form.set_busy(self.closed or self.busy or not self.detail)
         for combo in (self.source_box, self.feedback_case):
             combo.configure(state='disabled' if self.closed or self.busy else 'readonly')
 
     def import_cases(self):
         if self.closed or self.busy:
             return
-        path = filedialog.askopenfilename(parent=self.root, title='导入已审核 match-records JSON', filetypes=[('已审核对局 JSON', '*.json')])
+        path = filedialog.askopenfilename(parent=self.root, title='选择已审核 match-records JSON 或解压后的 report.json', filetypes=[('对局 JSON', '*.json')])
         if path:
             self.notebook.select(self.case_tab)
             self.submit('导入案例', lambda: self.workspace.import_cases(Path(path)))
@@ -455,10 +465,64 @@ class ResearchPanel:
         if self.closed or self.busy or not self.case_id:
             return
         selected = self.case_id
-        options = dict(endpoint=self.endpoint.get().strip(), model=self.model.get().strip(),
-                       api_key=self.api_key.get(), game_version=self.analysis_version.get().strip() or 'unknown')
+        options = dict(endpoint='', model='', api_key='', game_version=self.analysis_version.get().strip() or 'unknown')
         self.api_key.set('')
         self.submit('分析案例', lambda: self.workspace.analyze_case(selected, **options))
+
+    def choose_media(self):
+        if not self.detail or self.busy:
+            return
+        folder = filedialog.askdirectory(parent=self.root, title='选择包含 media、evidence 或 images 的素材根目录')
+        if folder:
+            case_id = self.case_id
+            self.submit('指定本机素材', lambda: self.workspace.set_media_root(case_id, folder))
+
+    def open_source_image(self):
+        if not self.detail or self.busy:
+            return
+        case_id = self.case_id
+        def work():
+            path = self.workspace.source_image_path(case_id)
+            webbrowser.open(path.as_uri())
+            return {'status':'success'}
+        self.submit('打开对决原图', work)
+
+    def extract_fields(self):
+        if not self.detail or self.busy:
+            return
+        if not self.detail.get('media_configured'):
+            self.notice('请先在“字段审核”选本机素材目录。')
+            return
+        if not self.endpoint.get().strip() or not self.model.get().strip():
+            self.notice('请填写支持图像输入的兼容模型地址和模型名；不配置模型也可人工审核。')
+            return
+        case_id = self.case_id
+        options = dict(endpoint=self.endpoint.get().strip(), model=self.model.get().strip(), api_key=self.api_key.get())
+        self.api_key.set('')
+        self.notebook.select(self.field_tab)
+        self.submit('生成待核对读图提案', lambda: self.workspace.extract_case(case_id, **options))
+
+    def fill_field_proposal(self):
+        if not self.field_form.fill_proposal():
+            self.notice('尚无有效读图提案；可人工输入或重新生成。')
+
+    def save_fields(self):
+        if not self.detail or self.busy:
+            return
+        reviewer = self.reviewer.get().strip()
+        if not self.require_reviewer(reviewer):
+            return
+        case_id, revision = self.field_form.case_id, self.field_form.revision
+        try:
+            changes = self.field_form.values()
+        except ValueError as exc:
+            self.notice(str(exc))
+            return
+        if not changes:
+            self.notice('没有要保存的字段改动。')
+            return
+        self.submit('保存人工字段审核', lambda: self.workspace.review_case(
+            case_id, expected_revision=revision, changes=changes, reviewer=reviewer))
 
     def export(self):
         if self.closed or self.busy or not self.case_id:

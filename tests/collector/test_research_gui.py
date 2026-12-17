@@ -140,6 +140,21 @@ class ResearchGuiTests(unittest.TestCase):
         gc.collect()
         self.tmp.cleanup()
 
+    def test_explicit_name_review_includes_unchanged_proposals(self):
+        from wangchuan_research.field_review_gui import FieldReviewForm
+        form = FieldReviewForm(self.root, tk.StringVar(self.root), *([lambda: None] * 4))
+        form.load(dict(case=dict(case_id='c', revision=1, match_id='m', raw_record=dict(fields={
+            'lineup_left': dict(status='confirmed', value=[dict(name='李白', status='proposed')])}))))
+        form.result.set('win')
+        self.assertEqual(form.values(), {'result': 'win'})
+        form.names['left'][1].set('杜甫')
+        with self.assertRaisesRegex(ValueError, '提案'):
+            form.values()
+        form.names['left'][1].set('')
+        form.confirm_names.invoke()
+        self.assertEqual(form.values()['lineup_left'], ['李白', None, None, None, None])
+        self.assertNotIn('lineup_right', form.values())
+
     def make_panel(self, workspace=None):
         self.view = CollectorView(self.root, keyframes=True, replay_enabled=False, research_enabled=True,
             data_directory=self.path, config={}, release_enabled=False)
@@ -204,6 +219,16 @@ class ResearchGuiTests(unittest.TestCase):
             self.assertIsNone(workspace.case_detail(cid)['analysis'])
             self.click('rollback')
             self.assertIsNotNone(workspace.case_detail(cid)['analysis'])
+            self.click('edit-fields')
+            self.assertEqual(panel.notebook.select(),str(panel.field_tab))
+            panel.field_form.side.set('left')
+            panel.field_form.names['left'][0].set('测试名士')
+            panel.field_form.buttons[-1].invoke()
+            self.wait()
+            detail = workspace.case_detail(cid)
+            self.assertIsNone(detail['analysis'])
+            self.assertEqual(detail['report']['records'][0]['lineup']['our'][0]['name'],'测试名士')
+            self.assertIsNone(detail['case']['result'])
             self.assertFalse(self.errors)
         finally:
             self.panel.disable()
@@ -214,7 +239,20 @@ class ResearchGuiTests(unittest.TestCase):
     def test_full_research_flow_and_selection_snapshot(self):
         panel = self.make_panel()
         self.assertEqual(len(CollectorView.NAV), 5)
-        self.assertEqual(len(self.view.NAV), 7)
+        self.assertEqual(len(self.view.NAV), 8)
+        self.assertEqual(self.view.current, 'coach')
+        self.assertEqual(self.view.nav['coach'].cget('text'), 'BP 教练')
+        visibility = []
+        self.view.coach_visibility = visibility.append
+        self.view.nav['knowledge'].invoke()
+        self.view.nav['feedback'].invoke()
+        self.view.nav['coach'].invoke()
+        self.assertEqual(visibility, [False, True])
+        self.root.geometry('920x620')
+        self.root.update()
+        for button in self.view.nav.values():
+            self.assertTrue(button.winfo_ismapped())
+            self.assertGreaterEqual(button.winfo_height(), button.winfo_reqheight())
         for page in ('knowledge', 'feedback'):
             self.view.nav[page].invoke()
             self.root.update()
@@ -234,13 +272,17 @@ class ResearchGuiTests(unittest.TestCase):
         panel.case_tree.selection_set('case-1')
         self.root.update()
         self.wait()
+        panel.endpoint.set('https://vision.invalid')
+        panel.model.set('vision')
         panel.api_key.set('per-request-secret')
         panel.buttons['analyze'].invoke()
         self.assertEqual(panel.api_key.get(), '')
         self.wait()
         request = next(args for name, args in self.workspace.calls if name == 'analyze_case')
         self.assertEqual(request[1]['endpoint'], '')
-        self.assertEqual(request[1]['api_key'], 'per-request-secret')
+        self.assertEqual(request[1]['api_key'], '')
+        self.assertEqual(request[1]['model'], '')
+        self.assertIn('未按对战版本隔离', panel.analysis_text.get('1.0', 'end'))
         self.assertIn('截图引用', panel.analysis_text.get('1.0', 'end'))
         self.assertIn('胜负仍未知', panel.analysis_text.get('1.0', 'end'))
         with patch('wangchuan_research.gui.filedialog.asksaveasfilename', return_value=str(self.path / 'case.zip')):

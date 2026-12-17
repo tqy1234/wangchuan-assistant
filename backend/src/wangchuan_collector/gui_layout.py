@@ -36,7 +36,7 @@ def setup_style(root):
     style.configure('Primary.TButton', background=COLORS['accent'], foreground='white', borderwidth=0)
     style.map('Primary.TButton', background=[('disabled', '#c8cfdf'), ('active', '#293e98')],
               foreground=[('disabled', '#69748a'), ('!disabled', 'white')])
-    style.configure('Nav.TButton', anchor='w', padding=(16, 13), borderwidth=0, background=COLORS['paper'])
+    style.configure('Nav.TButton', anchor='w', padding=(16, 8), borderwidth=0, background=COLORS['paper'])
     style.map('Nav.TButton', background=[('pressed', COLORS['selected']), ('active', '#f0f4fb')])
     style.configure('Selected.Nav.TButton', background=COLORS['selected'], foreground=COLORS['accent'])
     style.configure('TCombobox', padding=7, fieldbackground='white', background=COLORS['paper'])
@@ -79,6 +79,7 @@ class CollectorView:
         self.root = root
         self.NAV = list(type(self).NAV)
         if research_enabled:
+            self.NAV.insert(0, ('coach', 'BP 教练'))
             self.NAV += [('knowledge', '知识与分析'), ('feedback', '反馈实验')]
         setup_style(root)
         root.title('忘川对局簿 · ' + ('关键帧与本地复盘' if keyframes else '兼容采集模式'))
@@ -90,12 +91,14 @@ class CollectorView:
         root.rowconfigure(0, weight=1)
         self.buttons = {}
         self.nav = {}
+        self.coach_visibility = None
         self.pages = {}
         self.notice = tk.StringVar(value='先启动 MuMu，再发现设备。无需配对 Mac 即可开始本地采集。')
         self.capture_status = tk.StringVar(value='尚未开始采集')
         self.status_short = tk.StringVar(value='等待设备')
         self.sync_status = tk.StringVar(value='未配对：数据只保存在本机')
         self.template_status = tk.StringVar()
+        self.space_warning = tk.StringVar()
         self.space_status = tk.StringVar(value='正在读取本地空间…')
         self.capture_summary = tk.StringVar(value='开始后，关键帧会逐步形成候选报告。')
         self.server = tk.StringVar(value=config.get('server', ''))
@@ -121,6 +124,8 @@ class CollectorView:
         top = ttk.Frame(workspace, style='Paper.TFrame', padding=(26, 14))
         top.grid(row=0, column=0, sticky='ew')
         ttk.Label(top, textvariable=self.status_short, style='Section.TLabel').pack(side='left')
+        ttk.Label(top, textvariable=self.space_warning, style='Note.TLabel',
+                  foreground=COLORS['amber']).pack(side='left', padx=10)
         self.buttons['stop-top'] = ttk.Button(top, text='停止采集', state='disabled')
         self.buttons['stop-top'].pack(side='right', padx=(12, 0))
         ttk.Label(top, text='关键帧模式' if keyframes else '旧变化帧策略', style='Note.TLabel').pack(side='right')
@@ -144,16 +149,33 @@ class CollectorView:
         if research_enabled:
             self.research_host = self.pages['knowledge'].body
             self.feedback_host = self.pages['feedback'].body
-        self.current = 'capture'
-        self.show('capture')
+            self.notice.set('BP 教练可离线体验虚构示例。采集实战截图时再启动 MuMu。')
+            self.status_short.set('可离线复盘')
+        self.show(self.NAV[0][0])
         root.bind('<MouseWheel>', self.wheel)
         root.bind('<Button-4>', self.wheel)
         root.bind('<Button-5>', self.wheel)
+
+    def show_storage(self, usage, budget):
+        def size(count):
+            return f'{count / 1024**2:.1f} MiB' if count >= 1024**2 else f'{count / 1024:.1f} KiB'
+
+        self.space_warning.set('PNG 已达 80% 预警线 · 查看设置与空间' if usage['warning'] else '')
+        self.space_status.set(
+            f"PNG 预算已用 {size(usage['images'])} / {budget / 1024**3:g} GiB（含暂存）\n"
+            f"正式 PNG · 待传 {size(usage['pending'])}，已回传保留 {size(usage['retained'])}，"
+            f"暂存及其他 {size(usage['staged'])}\n"
+            f"预览 {size(usage['previews'])}，数据库及 WAL {size(usage['database'])}，"
+            f"诊断 {size(usage['diagnostics'])}\n"
+            f"本目录导出 ZIP {size(usage['exports'])}，不含目录外的导出和归档。"
+            + ('部分文件无法读取，统计不完整。' if usage['incomplete'] else ''))
 
     def wheel(self, event):
         self.pages[self.current].wheel(event)
 
     def show(self, key):
+        if self.coach_visibility and (key == 'coach') != (self.current == 'coach'):
+            self.coach_visibility(key == 'coach')
         self.current = key
         self.pages[key].tkraise()
         for name, button in self.nav.items():
@@ -276,7 +298,7 @@ class CollectorView:
         entry.insert(0, self.data_directory); entry.configure(state='readonly')
         entry.pack(fill='x', pady=(0, 12))
         self.note(space, variable=self.space_status)
-        self.note(space, 'PNG预算不是总磁盘占用；数据库、诊断、已导出的ZIP另占空间。容量不足会停止采集，当前没有一键归档清理。')
+        self.note(space, 'PNG 达到预算的 80% 时提醒。关键帧模式下，下一张截图若会超限，采集将停止。请先备份并验证原图。')
         row = ttk.Frame(space, style='Paper.TFrame'); row.pack(fill='x', pady=(0, 12))
         self.button(row, 'open-data', '打开数据文件夹')
         if keyframes:

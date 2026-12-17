@@ -245,6 +245,38 @@ class KeyframeTests(unittest.TestCase):
         self.assertEqual(self.rows()[-1]["page_hint"], "result")
         self.assertIsNone(self.held())
 
+    def test_space_warning_counts_retained_and_pending_png_but_excludes_other_pools(self):
+        self.assertEqual(self.recorder.policy.budget_bytes, 4 * 1024**3)
+        store = self.store
+        sid = self.recorder.session_id
+        raw = png()
+        first = store.save_frame(sid, raw, START, 1)
+        budget = 5 * len(raw)
+        for elapsed in (2, 3):
+            store.save_frame(sid, raw, START, elapsed)
+        self.assertFalse(store.storage_usage(budget)['warning'])
+        store.hold_frame(sid, raw, START, 4, 'bp')
+        before = store.storage_usage(budget)
+        self.assertTrue(before['warning'])
+        self.assertEqual(before['pending'], 3 * len(raw))
+        self.assertEqual(before['staged'], len(raw))
+        store.ack_frame(first, dict(stored=True, frame_id=first['frame_id'], image_sha256=first['image_sha256']))
+        for path, size in [('reports/previews/sample.jpg', 11), ('keyframe-timeline/frame.jpg', 12),
+                           ('timeline/old.jpg', 13), ('research/demo.sqlite3-wal', 19), ('export.zip', 17)]:
+            target = store.directory / path
+            target.parent.mkdir(exist_ok=True, parents=True)
+            target.write_bytes(bytes(size))
+        (self.root / 'external.zip').write_bytes(bytes(70))
+        usage = store.storage_usage(budget)
+        self.assertTrue(usage['warning'])
+        self.assertEqual(usage['images'], 4 * len(raw))
+        self.assertEqual(usage['pending'], 2 * len(raw))
+        self.assertEqual(usage['retained'], len(raw))
+        self.assertEqual(usage['previews'], 11)
+        self.assertEqual(usage['diagnostics'], 25)
+        self.assertEqual(usage['exports'], 17)
+        self.assertGreaterEqual(usage['database'], 19 + (store.directory / 'queue.sqlite3').stat().st_size)
+
     def test_budget_stops_run_keeps_acked_png_and_promotes_held(self):
         self.observe("versus", 0, png(70))
         self.observe("lobby", 1000)

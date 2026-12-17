@@ -104,6 +104,21 @@ class LocalReplay:
         return html_report(report, urls, refresh=refresh, interactive_endpoint=interactive_endpoint,
                            script_nonce=script_nonce, thumbnail_urls=previews)
 
+    def export_records(self, session_id, destination: Path) -> Path:
+        """Export the versioned report sidecar without copying or re-encoding media."""
+        from .store import atomic_write
+        destination = Path(destination).resolve()
+        if destination.suffix.lower() != '.json' or destination.is_relative_to(self.store.directory.resolve()):
+            raise ValueError('记录 JSON 请保存到采集数据目录以外')
+        self.rebuild()
+        report = self.replay.get(session_id)
+        body = json.dumps(report, ensure_ascii=False, indent=2).encode('utf-8')
+        if len(body) > 32 * 1024 * 1024:
+            raise ValueError('记录 JSON 超过单包上限')
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write(destination, body)
+        return destination
+
     def export(self, session_id, destination: Path) -> Path:
         """Portable ZIP snapshot, independent of this machine's source directory."""
         from .replay_export import export_report

@@ -7,6 +7,7 @@ import queue
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 from tkinter import filedialog
 
@@ -180,15 +181,23 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
         view.buttons['report-export'].configure(command=replay_panel.export)
 
     research_panel = None
+    trial = None
 
     def monitor():
+        budget = recorder.policy.budget_bytes
+        next_scan = 0
+        warned = None
         while not closing.is_set():
             try:
                 sessions = store.sessions()
                 with store.lock:
-                    image_bytes = store.image_bytes
-                messages.put(('status', store.pending_count(), sessions, image_bytes,
-                              getattr(recorder.timeline, 'bytes', 0)))
+                    warning = store.image_bytes * 5 >= budget * 4
+                messages.put(('status', store.pending_count(), sessions))
+                if time.monotonic() >= next_scan or warning != warned:
+                    usage = store.storage_usage(budget)
+                    messages.put(('storage', usage, budget))
+                    warned = usage['warning']
+                    next_scan = time.monotonic() + 10
                 if replay:
                     summaries = [{'session_id': r['session_id'], 'started_at': r['started_at'],
                                   'matches': len(r['records']), 'revision': r['revision'],
@@ -211,6 +220,8 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
                 widget.configure(state='disabled')
             if replay_panel:
                 replay_panel.disable()
+            if trial:
+                trial.close()
             if research_panel:
                 research_panel.disable()
             if not keyframes:
@@ -250,8 +261,10 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
                 view.notice.set(event[2])
             elif kind == 'replay-status' and replay_panel:
                 replay_panel.update(event[1], event[2])
+            elif kind == 'storage':
+                view.show_storage(*event[1:])
             elif kind == 'status':
-                pending, all_sessions, image_bytes, diagnostic_bytes = event[1:]
+                pending, all_sessions = event[1:]
                 view.sync_status.set(f"待传截图 {pending} 张 · {sync.last_error or sync.last_success or '等待回传'}" if paired
                                      else f'未配对：{pending} 张截图保存在本机，不会自动上传。')
                 sessions = [s for s in all_sessions if s['state'] in ('stopped', 'interrupted')]
@@ -269,16 +282,14 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
                 current = next((s for s in all_sessions if s['id'] == recorder.session_id), None)
                 view.capture_summary.set(f"当前会话 {current['id'][:8]}　已保存 {current['frames']} 张正式截图" if current
                                          else f'本地已有 {len(all_sessions)} 个采集会话。开始后会逐步生成候选报告。')
-                budget = recorder.policy.budget_bytes / 1024**3
-                view.space_status.set(f'正式 PNG / 暂存文件：{image_bytes / 1024**2:.1f} MiB，预算 {budget:.1f} GiB\n'
-                                      f'当前诊断池统计：{diagnostic_bytes / 1024**2:.1f} MiB；不含旧诊断目录或导出文件。')
         active = recorder.active
         if last_active and not active and replay:
             replay.request()
         last_active = active
         view.capture_status.set(recorder.status)
         if not closing.is_set():
-            view.status_short.set('采集任务运行中' if active else '已就绪' if devices else '等待设备')
+            view.status_short.set('采集任务运行中' if active else '已就绪' if devices else
+                                  '可离线复盘' if view.current == 'coach' else '等待设备')
             view.buttons['start'].configure(state='disabled' if active or not devices else 'normal')
             view.buttons['stop'].configure(state='normal' if active else 'disabled')
             view.buttons['stop-top'].configure(state='normal' if active else 'disabled')
@@ -310,6 +321,10 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
             from wangchuan_research.gui import ResearchPanel
             research_panel = ResearchPanel(root, view.research_host, view.feedback_host, research,
                                            job, view.notice.set)
+            if getattr(research, 'directory', None) is not None:
+                from wangchuan_research.trial_gui import TrialPanel
+                trial = TrialPanel(view.pages['coach'].body, research, job, view.show)
+                view.coach_visibility = trial.set_visible
         monitor_thread = threading.Thread(target=monitor, name='collector-status', daemon=True)
         monitor_thread.start()
         sync.start()

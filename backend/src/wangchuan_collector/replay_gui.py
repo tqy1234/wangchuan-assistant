@@ -41,6 +41,8 @@ class ReplayPanel:
         self.open_button.pack(side='left', padx=(0, 9))
         self.export_button = ttk.Button(actions, text='导出报告包', command=self.export)
         self.export_button.pack(side='left')
+        self.records_button = ttk.Button(actions, text='导出记录 JSON（无图）', command=self.export_records)
+        self.records_button.pack(side='left', padx=(9, 0))
         ttk.Label(self.frame, text='报告在本机浏览器打开，每5秒刷新。候选局仍需核对；玩家、阵容、胜负尚未自动识别。\n'
                   '导出包可发回复盘或交给大模型；需要导入Mac主库时，请到“回传分析”导出采集包。',
                   style='Note.TLabel', wraplength=600).pack(anchor='w')
@@ -54,6 +56,7 @@ class ReplayPanel:
         selected = self.selected()
         state = 'normal' if selected and not self.disabled else 'disabled'
         self.open_button.configure(state=state)
+        self.records_button.configure(state=state)
         can_export = bool(selected) and not self.disabled and not self.exporting
         self.export_button.configure(state='normal' if can_export else 'disabled')
         self.on_available(can_export)
@@ -97,6 +100,19 @@ class ReplayPanel:
         if self.disabled or not session:
             return
         webbrowser.open(self.server.url('/?session=' + quote(session, safe='')))
+
+    def export_records(self):
+        session = self.selected()
+        if self.disabled or not session:
+            return
+        path = filedialog.asksaveasfilename(parent=self.frame.winfo_toplevel(),
+            title='导出候选局与人工记录，不包含图片', defaultextension='.json',
+            initialfile=f'wangchuan-records-{session[:8]}.json', filetypes=[('记录 JSON','*.json')])
+        if path:
+            def work():
+                self.replay.export_records(session, Path(path))
+                self.messages.put(('notice', '记录 JSON 已导出，可在“知识与分析”导入；没有复制图片。'))
+            self.job('export-records', work)
 
     def export(self):
         session = self.selected()

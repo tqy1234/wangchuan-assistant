@@ -27,6 +27,47 @@ def _console(text):
         print(text.encode('ascii', errors='backslashreplace').decode('ascii'))
 
 
+def _smoke_bp() -> int:
+    """Check the packaged offline path without opening the user's queue or starting ADB."""
+    import tempfile
+    import tkinter as tk
+    from concurrent.futures import ThreadPoolExecutor
+    from time import monotonic, sleep
+    from wangchuan_research.coach import Coach, character_ids
+    from wangchuan_research.trial_gui import TrialPanel
+    from wangchuan_research.workspace import ResearchWorkspace
+
+    with tempfile.TemporaryDirectory(prefix='bp-demo-') as tmp:
+        workspace = ResearchWorkspace(Path(tmp))
+        try:
+            if not character_ids().get('李白'):
+                return 1
+            coach = Coach(workspace)
+            demo = coach.preview('demo', include_history=True)
+            result = coach.run(demo)
+            if not demo['comparisons'] or not result['summary'] or result['model_used']:
+                return 1
+            root = tk.Tk()
+            failed = []
+            root.report_callback_exception = lambda *_: failed.append(True)
+            try:
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    panel = TrialPanel(root, workspace, lambda key, work: pool.submit(work), lambda page: None)
+                    try:
+                        deadline = monotonic() + 15
+                        while not panel.preview and not failed and monotonic() < deadline:
+                            root.update()
+                            sleep(.02)
+                        return 0 if (not failed and panel.preview and panel.preview['ready']
+                                     and panel.preview['demo']) else 1
+                    finally:
+                        panel.close()
+            finally:
+                root.destroy()
+        finally:
+            workspace.close()
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="忘川 Windows MuMu 独立采集器")
     parser.add_argument("--data-dir", type=Path, default=None, help="独立队列和截图目录")
@@ -37,6 +78,7 @@ def main(argv=None) -> int:
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--report", nargs=2, metavar=("SESSIONID", "OUTPUT"),
                        help="导出某会话的报告证据ZIP包（HTML/Markdown/JSON及图片）")
+    modes.add_argument("--smoke-bp", action="store_true", help="在临时目录验证 BP 教练离线示例")
     modes.add_argument("--gui", action="store_true", help="Tkinter 界面（默认）")
     modes.add_argument("--discover", action="store_true", help="仅发现本机 MuMu")
     modes.add_argument("--sync-once", action="store_true", help="使用已配对配置同步本地队列，失败留待重试")
@@ -49,6 +91,8 @@ def main(argv=None) -> int:
     replay_server = None
     research = None
     try:
+        if args.smoke_bp:
+            return _smoke_bp()
         adb = MuMuAdb()
         if args.discover:
             result = adb.discover()

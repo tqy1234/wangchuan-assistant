@@ -1,0 +1,215 @@
+"""Native trial acceptance with synthetic data and a temporary workspace."""
+from pathlib import Path
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import gc
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+import tkinter as tk
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'backend/src'))
+
+from wangchuan_collector.gui_layout import ScrollPage, setup_style
+from wangchuan_research.trial_gui import TrialPanel
+from wangchuan_research.workspace import ResearchWorkspace
+
+
+class TrialTests(unittest.TestCase):
+    def setUp(self):
+        try:
+            self.root = tk.Tk()
+        except tk.TclError:
+            if os.name == 'nt':
+                raise
+            self.skipTest('Native Tk needs a display')
+        self.root.geometry('650x510')
+        setup_style(self.root)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.workspace = ResearchWorkspace(self.tmp.name)
+        self.threads, self.errors, self.pages = [], [], []
+        self.root.report_callback_exception = lambda *args: self.errors.append(args[1])
+        page = ScrollPage(self.root)
+        page.pack(fill='both', expand=True)
+        self.panel = TrialPanel(page.body, self.workspace, self.job, self.pages.append)
+        self.wait(lambda: self.panel.preview)
+
+    def job(self, key, work):
+        thread = threading.Thread(target=work, name=key)
+        self.threads.append(thread)
+        thread.start()
+
+    def wait(self, done):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            self.root.update()
+            if self.errors:
+                raise self.errors[0]
+            if done():
+                return
+            time.sleep(.01)
+        self.fail(self.panel.status.get())
+
+    def tearDown(self):
+        self.panel.close()
+        for thread in self.threads:
+            thread.join(3)
+        self.workspace.close()
+        self.root.destroy()
+        self.tmp.cleanup()
+        del self.panel
+        gc.collect()
+        self.assertFalse(self.errors)
+
+    def test_demo_is_local_and_revisions_require_a_new_preview(self):
+        p = self.panel
+        self.assertIn('虚构', p.summary.get('1.0', 'end'))
+        self.assertIn('2 胜、1 负、1 未知', p.score.get())
+        self.assertFalse(json.loads(p.payload.get('1.0', 'end'))['comparisons'])
+        p.history.set(True)
+        self.assertIsNone(p.preview)
+        self.assertTrue(p.send.instate(['disabled']))
+        p.refresh.invoke()
+        self.wait(lambda: p.preview)
+        self.assertEqual(len(json.loads(p.payload.get('1.0', 'end'))['comparisons']), 3)
+        previous = p.preview['context_sha256']
+        p.outcome.set('负')
+        p.revise.invoke()
+        self.wait(lambda: p.preview and p.preview['context_sha256'] != previous)
+        self.assertIn('负', p.summary.get('1.0', 'end'))
+        p.outcome.set('未知')
+        p.refresh.invoke()
+        self.wait(lambda: p.preview)
+        self.assertIn('胜负', p.preview['context']['missing'])
+        self.assertEqual(self.workspace.cases.list_cases(), [])
+
+
+    def test_manual_draft_does_not_copy_demo_into_personal_mode(self):
+        p = self.panel
+        p.tabs.select(1)
+        self.root.update()
+        p.refresh.invoke()
+        self.wait(lambda: p.preview)
+        context = json.loads(p.payload.get('1.0', 'end'))
+        self.assertEqual(context['legal'], ['勾践', '刘禹锡', '王羲之'])
+        self.assertFalse(context['comparisons'])
+        p.sandbox.set(False)
+        self.assertFalse(p.fields['pool'].get())
+        self.assertIsNone(p.preview)
+        p.refresh.invoke()
+        self.wait(lambda: p.preview)
+        self.assertFalse(p.preview['ready'])
+        self.assertTrue(p.send.instate(['disabled']))
+        p.tabs.select(0)
+        self.root.update()
+        p.personal.invoke()
+        self.wait(lambda: '没有' in p.status.get())
+        p.edit.invoke()
+        self.assertEqual(self.pages, ['knowledge'])
+
+
+    def test_explicit_model_call_sends_preview_and_discards_the_one_time_key(self):
+        calls = []
+        release = threading.Event()
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                context = json.loads(body['messages'][1]['content'])
+                calls.append(context)
+                release.wait(3)
+                answer = dict(context_sha256=context['context_sha256'], claims=[], candidates=[
+                    dict(name='勾践', reason='属于可用池', risk='阵容未知', fact_ids=['F1'],
+                         comparison_ids=[], conditions=['仅供示例'])])
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps({'choices': [{'message': {'content': json.dumps(answer)}}]}).encode())
+
+        p = self.panel
+        p.tabs.select(1)
+        self.wait(lambda: p.preview and 'legal' in p.preview['context'])
+        p.send.invoke()
+        self.wait(lambda: '离线' in p.status.get())
+        self.wait(lambda: '仅列合法选项' in p.episodes.status.get())
+        with HTTPServer(('127.0.0.1', 0), Handler) as server:
+            self.job('local-model', lambda: server.serve_forever(.01))
+            try:
+                p.endpoint.set(f'http://127.0.0.1:{server.server_port}/v1')
+                p.model.set('test')
+                p.key.set('test-ephemeral-secret')
+                self.assertFalse(calls)
+                expected = json.loads(p.payload.get('1.0', 'end'))
+                p.send.invoke()
+                self.assertFalse(p.key.get())
+                self.wait(lambda: calls)
+                p.refresh.invoke()
+                self.wait(lambda: p.preview)
+                self.assertTrue(p.send.instate(['disabled']))
+                p.set_visible(False)
+                release.set()
+                self.wait(lambda: all(not t.is_alive() for t in self.threads if t.name.startswith('bp-trial')))
+                self.assertIsNone(p.preview)
+                self.assertEqual(len(p.episodes.log.recent(demo=True)), 1)
+                p.set_visible(True)
+                self.wait(lambda: p.preview and p.send.instate(['!disabled']))
+                p.send.invoke()
+                self.wait(lambda: '属于可用池' in p.output.get('1.0', 'end'))
+                self.assertEqual(calls, [expected])
+                self.assertIn('F1', p.output.get('1.0', 'end'))
+                self.wait(lambda: '勾践' in p.episodes.status.get())
+                self.assertEqual(len(p.episodes.selector['values']), 2)
+                p.fields['pool'].set('王羲之')
+                self.assertTrue(p.episodes.save.instate(['disabled']))
+                self.assertFalse(p.output.get('1.0', 'end').strip())
+                self.assertTrue(p.send.instate(['disabled']))
+            finally:
+                release.set()
+                server.shutdown()
+
+
+    def test_real_case_confirms_only_after_review_and_drops_demo_history(self):
+        p = self.panel
+        when = '2025-10-01T11:00:00+08:00'
+        fields = dict(mode=dict(status='confirmed', value='target'))
+        fields['lineup_left'] = dict(status='confirmed', value=[dict(name='李白', status='manual')])
+        row = dict(batch_id='trial', match_id='one', revision=1, fields=fields, our_screen_side='left',
+                   observed_interval=dict(first_captured_at=when, last_captured_at=when))
+        self.workspace.cases.import_records(dict(kind='match-records', schema_version=1, batch_id='trial',
+                                                 revision=1, records=[row]), 'a'*64)
+        p.versions.book.confirm('国服', 'target', '2025-09-30T00:00:00+08:00', '虚构例')
+        p.history.set(True)
+        p.personal.invoke()
+        self.wait(lambda: p.preview and not p.preview['demo'])
+        self.assertFalse(p.preview['ready'])
+        self.assertFalse(p.history.get())
+        self.assertIn(when, p.interval.get())
+        self.assertGreater(p.confirm.winfo_height(), 1)
+        self.assertLessEqual(p.real.winfo_y() + p.real.winfo_reqheight(), p.review.winfo_height())
+        p.confirm.invoke()
+        self.wait(lambda: p.preview and p.preview['ready'])
+        self.assertIn('已确认 1/5', p.summary.get('1.0', 'end'))
+        self.assertFalse(p.preview['request']['include_history'])
+
+    def test_changed_version_invalidates_display_and_unused_key(self):
+        p = self.panel
+        p.tabs.select(1)
+        self.wait(lambda: p.preview and 'legal' in p.preview['context'])
+        p.send.invoke()
+        self.wait(lambda: '离线' in p.status.get())
+        p.key.set('unused-test-key')
+        p.versions.effective.set('2025-09-30 00:00')
+        p.versions.basis.set('虚构核实')
+        p.versions.save()
+        self.assertFalse(p.key.get())
+        self.assertFalse(p.output.get('1.0', 'end').strip())
+        self.assertTrue(p.send.instate(['disabled']))
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -33,8 +33,19 @@ jobs:
       - run: python -I backend/tests/test_research_knowledge.py
       - run: python -I backend/tests/test_research_cases.py
       - run: python -I backend/tests/test_research_workspace.py
+      - run: python -I backend/tests/test_m1_case_bridge.py
       - run: python -I tests/collector/test_research_gui.py
-      - run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name WangchuanCollector --paths backend/src tools/run_collector.py
+      - run: python -I tests/collector/test_trial_gui.py
+      - run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name WangchuanCollector --paths backend/src --add-data "backend/src/wangchuan/data/catalog.json:wangchuan/data" tools/run_collector.py
+      - name: Verify packaged BP demo offline
+        shell: pwsh
+        run: |
+          $app = Start-Process -FilePath (Resolve-Path dist/WangchuanCollector.exe) -ArgumentList '--smoke-bp' -WorkingDirectory $env:RUNNER_TEMP -PassThru
+          if (!$app.WaitForExit(60000)) {
+            $app.Kill($true)
+            throw 'BP demo timed out'
+          }
+          if ($app.ExitCode -ne 0) { throw "BP demo failed with exit code $($app.ExitCode)" }
       - shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path collector-release | Out-Null
@@ -42,7 +53,7 @@ jobs:
           Copy-Item README.md 'collector-release/开发说明.md'
           Copy-Item collector/quickstart.zh-CN.txt 'collector-release/开始使用.txt'
           Copy-Item collector/feedback.zh-CN.txt 'collector-release/测试反馈模板.txt'
-          @{ source_commit = '${{ github.event.pull_request.head.sha || github.sha }}'; build_commit = $env:GITHUB_SHA; source_branch = $env:GITHUB_HEAD_REF; preview = $true; known_limitations = @('page candidates only', 'no Chinese OCR or automatic outcome', 'match boundaries require review') } | ConvertTo-Json | Set-Content -Encoding utf8 collector-release/build-info.json
+          @{ source_commit = '${{ github.event.pull_request.head.sha || github.sha }}'; build_commit = $env:GITHUB_SHA; source_branch = $(if ($env:GITHUB_HEAD_REF) { $env:GITHUB_HEAD_REF } else { $env:GITHUB_REF_NAME }); build_number = $env:GITHUB_RUN_NUMBER; build_attempt = $env:GITHUB_RUN_ATTEMPT; offline_bp_demo = $true; preview = $true; known_limitations = @('page candidates only', 'no Chinese OCR or automatic outcome', 'match boundaries require review') } | ConvertTo-Json | Set-Content -Encoding utf8 collector-release/build-info.json
           $required = @('WangchuanCollector.exe', '开始使用.txt', '测试反馈模板.txt', 'build-info.json')
           foreach ($file in $required) { if (!(Test-Path -LiteralPath (Join-Path collector-release $file))) { throw "Missing trial package file: $file" } }
           $binary = [System.IO.File]::OpenRead((Resolve-Path collector-release/WangchuanCollector.exe))
@@ -74,4 +85,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
-        run: gh release create "$RELEASE_TAG" WangchuanCollector-windows-x64.zip SHA256SUMS.txt --title "$RELEASE_TAG" --notes "Windows x64 keyframe capture and local candidate replay preview. Mac is optional. Chinese OCR, verified lineups and automatic outcome extraction are not included yet. MuMu ADB is required; Python and Node are not required by the EXE. See README for calibration, report bundles and limitations."
+        run: gh release create "$RELEASE_TAG" WangchuanCollector-windows-x64.zip SHA256SUMS.txt --title "$RELEASE_TAG" --notes "Windows x64 keyframe capture and local candidate replay preview. Mac is optional. Chinese OCR, verified lineups and automatic outcome extraction are not included yet. The fictional BP demo runs offline. Only live capture requires MuMu ADB; Python and Node are not required by the EXE. See README for calibration, report bundles and limitations."
