@@ -1,4 +1,5 @@
 """Player-labelled samples on the local PC. Only cropped features leave this form."""
+from concurrent.futures import ThreadPoolExecutor
 import tkinter as tk
 from tkinter import filedialog, ttk
 
@@ -29,7 +30,8 @@ class Calibration(tk.Toplevel):
                   "依次添加不同秒数、禁用和卡面。仅在本机保存局部特征和标注。", wraplength=660).pack(anchor="w")
         bar = ttk.Frame(body)
         bar.pack(fill="x", pady=8)
-        ttk.Button(bar, text="换一张", command=self.choose).pack(side="left")
+        self.choose_button = ttk.Button(bar, text="换一张", command=self.choose)
+        self.choose_button.pack(side="left")
         ttk.Label(bar, text="   剩余秒数 ").pack(side="left")
         ttk.Combobox(bar, width=4, values=list(range(1, 11)), state="readonly",
                      textvariable=self.seconds).pack(side="left")
@@ -46,6 +48,29 @@ class Calibration(tk.Toplevel):
         ttk.Label(body, textvariable=self.status, wraplength=660).pack(anchor="w", pady=6)
         self.choose(source)
 
+    def _background(self, task, complete):
+        self.choose_button.configure(state="disabled")
+        self.save.configure(state="disabled")
+        worker = ThreadPoolExecutor(max_workers=1)
+        future = worker.submit(task)
+        worker.shutdown(wait=False)
+
+        def poll():
+            if not future.done():
+                self.after(25, poll)
+                return
+            self.choose_button.configure(state="normal")
+            try:
+                result = future.result()
+            except Exception as exc:
+                self.status.set(str(exc) if isinstance(exc, ValueError) else "无法读写校准，请检查原图和本机配置")
+                if self.names:
+                    self.save.configure(state="normal")
+                return
+            complete(result)
+
+        self.after(25, poll)
+
     def choose(self, source=None):
         source = source or filedialog.askopenfilename(parent=self, title="选择本机 16:9 游戏原图",
                                                      filetypes=[("游戏画面", "*.png *.jpg *.jpeg")])
@@ -58,13 +83,17 @@ class Calibration(tk.Toplevel):
         self.names.clear()
         self.confirmed.set(False)
         self.seconds.set("")
-        try:
+        self.status.set("读取本机原图…")
+
+        def read():
             with Image.open(source) as image:
                 hand, _ = _layout(image)
-                self.image = image.convert("RGB")
-        except (OSError, ValueError, Image.DecompressionBombError) as exc:
-            self.status.set(str(exc) if isinstance(exc, ValueError) else "无法读取原图，请重新选择")
-            return
+                return hand, image.convert("RGB")
+
+        self._background(read, self._render)
+
+    def _render(self, result):
+        hand, self.image = result
         preview = self.image.resize((640, 360), Image.Resampling.BILINEAR).crop((0, 0, 640, 237))
         self.photos.append(ImageTk.PhotoImage(preview, master=self))
         ttk.Label(self.form, image=self.photos[-1]).grid(row=0, column=0, columnspan=6, sticky="w")
@@ -91,15 +120,14 @@ class Calibration(tk.Toplevel):
             self.status.set("请确认手次、剩余秒数和两侧禁用范围")
             return
         values = [name.get().strip() for name in self.names]
-        try:
+        path, image, seconds = self.path, self.image, int(self.seconds.get())
+        scope = "our" if self.scope.get() == "我方" else "opponent"
+        self.status.set("保存本帧校准…")
+
+        def write():
             if not all(name in character_ids() for name in values):
-                self.status.set("每个位置都需要填写名士库内可唯一识别的完整姓名")
-                return
-            calibrate(self.path, self.image, remaining=int(self.seconds.get()),
-                      our=values[2::2], opponent=values[3::2], left_ban=values[0], right_ban=values[1],
-                      left_applies_to="our" if self.scope.get() == "我方" else "opponent")
-        except (OSError, ValueError, TypeError, KeyError) as exc:
-            self.status.set(str(exc) if isinstance(exc, ValueError) else "校准无法写入，请检查本机配置")
-            return
-        self.status.set("已保存本帧。可换一张补充样本，重新启动实时读取后生效。")
-        self.save.configure(state="disabled")
+                raise ValueError("每个位置都需要填写名士库内可唯一识别的完整姓名")
+            calibrate(path, image, remaining=seconds, our=values[2::2], opponent=values[3::2],
+                      left_ban=values[0], right_ban=values[1], left_applies_to=scope)
+
+        self._background(write, lambda _: self.status.set("已保存本帧。可换一张补充样本，重新启动实时读取后生效。"))

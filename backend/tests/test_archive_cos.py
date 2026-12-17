@@ -147,6 +147,15 @@ def test_unsafe_or_damaged_object_never_reports_restore(cos, capsys, fault):
     ServiceError("NoSuchBucket"), ServiceError("AccessDenied"),
     {"Policy": '{"Statement":[{"Effect":"Deny","effect":"Allow"}]}'},
     {"Policy": '{"Statement":[{"Effect":"Deny"}]}'},
+    {"Policy": '{"Statement":[{"Effect":"Allow","Effect":"Deny",'
+               '"Principal":"*","Action":"cos:DeleteObject","Resource":"*"}]}'},
+    {"Policy": '{"Statement":[],"Statement":[{"Effect":"Deny",'
+               '"Principal":"*","Action":"cos:DeleteObject","Resource":"*"}]}'},
+    *[{"Policy": json.dumps({"Statement": [
+        {"Effect": "Deny", "Principal": "*", "Action": "cos:DeleteObject", "Resource": "*",
+         field: value}]})}
+      for field in ("Principal", "Action", "Resource")
+      for value in (True, ["*", 7], {"unknown": "*"}, "invalid")],
 ])
 def test_unverified_policy_never_allows_writes(cos, policy):
     cos.policy = policy

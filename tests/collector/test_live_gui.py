@@ -127,14 +127,44 @@ class LiveWindowTests(unittest.TestCase):
             self.assertIn('我方已锁定 李白', panel.observation.get())
             self.assertIn('我方禁选 刘禹锡', panel.observation.get())
             self.assertNotIn('虚构', panel.summary.get())
+            self.assertIn('7.6', panel.countdown.get())
             self.now += 1.1
             self.wait(lambda: not panel.summary.get())
             self.assertFalse(panel.headline.get())
             self.assertFalse(panel.observation.get())
             self.assertTrue(panel.send.instate(['disabled']))
+            self.trial.tabs.select(0)
+            self.wait(lambda: panel.start.instate(['!disabled']))
+            self.trial.tabs.select(3)
+            self.root.update()
+            panel.start.invoke()
+            for _ in range(3):
+                gate.set()
+                self.wait(lambda: '下一帧' in panel.status.get() or '重复' in panel.status.get()
+                          or panel.headline.get())
+                if '下一帧' not in panel.status.get():
+                    break
+                panel.status.set('')
+            self.assertIn('重复', panel.status.get())
+            self.assertFalse(panel.headline.get())
         finally:
             self.recorder.stop()
             gate.set()
+
+    def test_hotfix_while_first_view_waits_for_tk_never_paints(self):
+        panel = self.live
+        book = self.trial.versions.book
+        book.confirm('国服', 'target', '2025-09-30T00:00:00+08:00', '旧版本')
+        self.trial.sandbox.set(False)
+        self.trial.fields['pool'].set('李白')
+        painted = []
+        panel.headline.trace_add('write', lambda *_: painted.append(panel.headline.get()))
+        panel.simulate.invoke()
+        self.jobs[-1].join(3)
+        book.confirm('国服', 'target', '2025-10-01T00:00:00+08:00', '热修')
+        self.wait(lambda: panel.start.instate(['!disabled']) or panel.headline.get())
+        self.assertFalse(any(painted), painted)
+        self.assertFalse(panel.summary.get())
 
     def test_confirmed_explanation_is_single_use_and_cannot_change_the_ranking(self):
         calls = []
@@ -176,6 +206,14 @@ class LiveWindowTests(unittest.TestCase):
                 self.wait(lambda: not panel.explanation.get())
                 self.assertFalse(panel.headline.get())
                 self.assertFalse(panel.payload.get('1.0', 'end').strip())
+                self.now += 1
+                self.trial.tabs.select(3)
+                self.root.update()
+                panel.simulate.invoke()
+                self.wait(lambda: bool(panel.headline.get()))
+                self.assertIn('9.0', panel.countdown.get())
+                self.assertTrue(panel.send.instate(['disabled']))
+                self.assertEqual(calls, [expected])
             finally:
                 server.shutdown()
 

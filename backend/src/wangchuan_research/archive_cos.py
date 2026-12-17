@@ -46,6 +46,34 @@ def _owner(acl):
     return owner
 
 
+def _unique_fields(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("桶策略有重复字段")
+    return result
+
+
+def _identifiers(value, pattern):
+    items = value if isinstance(value, list) else [value]
+    return bool(items) and all(isinstance(item, str) and (item == "*" or re.fullmatch(pattern, item))
+                               for item in items)
+
+
+def _deny_only(rule):
+    # Accept only the policy subset understood by this synthetic rehearsal.
+    required = {"Effect", "Principal", "Action", "Resource"}
+    if (not isinstance(rule, dict) or not required <= set(rule) <= required | {"Condition", "Sid"}
+            or rule["Effect"] != "Deny" or not isinstance(rule.get("Sid", ""), str)
+            or ("Condition" in rule and not (isinstance(rule["Condition"], dict) and rule["Condition"]))):
+        return False
+    principal = rule["Principal"]
+    if isinstance(principal, dict) and set(principal) == {"qcs"}:
+        principal = principal["qcs"]
+    return (_identifiers(principal, r"qcs::cam::uin/[0-9]+:uin/[0-9]+")
+            and _identifiers(rule["Action"], r"(?:name/)?cos:[A-Za-z*][A-Za-z0-9*]*")
+            and _identifiers(rule["Resource"], r"qcs::cos:[a-z0-9*-]+:(?:uid/[0-9]+)?:[^\s]+"))
+
+
 class _Cos:
     def __init__(self):
         import qcloud_cos as sdk
@@ -71,16 +99,13 @@ class _Cos:
             if exc.get_status_code() == 404 and exc.get_error_code() == "NoSuchBucketPolicy":
                 return
             raise
-        policy = json.loads(result["Policy"])
+        policy = json.loads(result["Policy"], object_pairs_hook=_unique_fields)
         statements = policy["Statement"]
         if (set(policy) - {"Version", "Statement"} or not isinstance(statements, list)
                 or not statements):
             raise ValueError("桶策略格式未知")
-        for rule in statements:
-            required = {"Effect", "Principal", "Action", "Resource"}
-            if (not required <= set(rule) <= required | {"Condition", "Sid"}
-                    or rule["Effect"] != "Deny" or not all(rule[k] for k in required)):
-                raise ValueError("无法确认桶策略仅含拒绝规则")
+        if not all(_deny_only(rule) for rule in statements):
+            raise ValueError("无法确认桶策略仅含拒绝规则")
 
     def read(self, key, size, *, missing_ok=False):
         from qcloud_cos import CosServiceError
