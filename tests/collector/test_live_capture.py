@@ -1,4 +1,5 @@
 """The optional read-only feed must not accelerate durable capture."""
+from contextlib import closing
 from io import BytesIO
 from pathlib import Path
 import sys
@@ -40,9 +41,11 @@ class CaptureFeedTests(unittest.TestCase):
                 store.close()
 
     def test_slow_consumer_sees_only_latest_image_without_extra_bp_tail_writes(self):
-        with tempfile.TemporaryDirectory() as folder, BytesIO() as stream:
-            store = Store(Path(folder))
-            self.addCleanup(store.close)
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            BytesIO() as stream,
+            closing(Store(Path(folder))) as store,
+        ):
             Image.new('RGB', (160, 90)).save(stream, 'PNG')
             frames = [stream.getvalue() + bytes([i]) for i in range(4)]
             observed = []
