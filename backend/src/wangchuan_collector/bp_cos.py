@@ -12,7 +12,6 @@ from xml.etree import ElementTree
 
 PREFIX = "bp-sync/v1/"
 MAX_IMAGE = 20 * 1024 * 1024
-MAX_MANIFEST = 16 * 1024 * 1024
 _UUID = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
 _KEY = re.compile(PREFIX + rf"(?:images/[a-f0-9]{{64}}\.png|manifests/{_UUID}/{_UUID}\.json)")
 

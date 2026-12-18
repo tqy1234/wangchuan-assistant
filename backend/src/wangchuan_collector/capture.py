@@ -165,10 +165,9 @@ class Recorder:
         self.clips.stop()
 
     def stop(self):
-        with self._lifecycle:
-            self.stop_event.set()
-            self.wake_event.set()
-            self.stop_clip()
+        # Called on the Tk thread. Capture owns the final flush, which can block on disk.
+        self.stop_event.set()
+        self.wake_event.set()
 
     def _room(self, size: int):
         over = self.store.image_bytes + size - self.policy.budget_bytes
@@ -322,7 +321,7 @@ class Recorder:
                     clip_id = self.clips.session_id
                     raw = self.adb.screenshot(device_id)
                     self._publish_live(raw, observation_started)
-                    if clip_id:
+                    if clip_id and not self.stop_event.is_set():
                         self.clips.append(clip_id, raw, self.now(), self.clock())
                     if observation_started >= next_sample or rediscover:
                         captured_at = self.now()
@@ -349,6 +348,8 @@ class Recorder:
             self.status = "采集中断：本地截图或存储异常；已保存数据保留"
         finally:
             self.stop()
+            with self._lifecycle:
+                self.stop_clip()
             self._publish_live(None, self.clock())
             if self.session_id:
                 try:

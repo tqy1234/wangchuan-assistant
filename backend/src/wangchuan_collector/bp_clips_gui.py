@@ -65,7 +65,7 @@ class ClipPanel:
         try:
             if self.cloud is None:
                 from .bp_cloud import CloudSync
-                self.cloud = CloudSync(self.clips.directory)
+                self.cloud = CloudSync(self.clips.directory, collector_id=self.clips.collector_id)
             self.cloud.start()
         except (ImportError, ValueError, OSError, RuntimeError):
             self.cloud_status.set('未能开启 BP 云同步，请检查 COS 配置。仍可离线录制和导出。')

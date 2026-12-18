@@ -93,6 +93,16 @@ class UploadTests(unittest.TestCase):
         bp_cloud.upload_once(self.root, other)
         self.assertEqual(other.data, self.remote.data)
 
+    def test_device_sync_skips_foreign_clips_before_reading_images(self):
+        owned = clip(self.root, png("green"))
+        device = json.loads(owned.read_bytes())["collector_id"]
+        foreign = clip(self.root, png("red"))
+        self.assertEqual(bp_cloud.upload_once(self.root, self.remote, collector_id=device), 1)
+        self.assertEqual(len(self.remote.data), 2)
+        self.assertIn(owned.read_bytes(), self.remote.data.values())
+        next((foreign.parent / "images").iterdir()).unlink()
+        self.assertEqual(bp_cloud.upload_once(self.root, self.remote, collector_id=device), 0)
+
     def test_bad_hash_and_wrong_identity_or_scope_never_publish(self):
         path = clip(self.root, png("red"))
         original = json.loads(path.read_bytes())
@@ -248,8 +258,10 @@ class WorkerTests(unittest.TestCase):
                 sync.start()
                 self.assertTrue(entered.wait(2))
                 sync.stop()
+                self.assertTrue(sync.is_alive())
                 release.set()
                 sync.join(2)
+                self.assertFalse(sync.is_alive())
                 self.assertEqual(len(remote.data), 1)
                 self.assertIn("停止", sync.status())
                 sync.start()

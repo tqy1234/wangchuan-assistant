@@ -14,6 +14,13 @@ class Bucket:
         self.objects = {}
         self.downloads = []
 
+    def put_if_absent(self, key, data):
+        if key in self.objects:
+            assert self.objects[key] == data
+            return False
+        self.objects[key] = data
+        return True
+
     def list_keys(self, prefix):
         return (key for key in self.objects if key.startswith(prefix))
 
@@ -39,6 +46,42 @@ class Bucket:
         key = 'bp-sync/v1/manifests/{collector_id}/{session_id}.json'.format(**identity)
         self.objects[key] = json.dumps(manifest).encode()
         return key
+
+
+def test_recorded_clip_round_trips_through_cloud_to_mac(client, tmp_path, png):
+    from wangchuan_collector.bp_cloud import upload_once
+    from wangchuan_collector.keyframes import KeyframeRecorder
+    from wangchuan_collector.store import Store
+
+    class Device:
+        calls = 0
+
+        def screenshot(self, device):
+            self.calls += 1
+            if self.calls == 1:
+                recorder.start_clip()
+            if self.calls == 4:
+                recorder.stop()
+            return png
+
+    bucket = Bucket()
+    store = Store(tmp_path / 'collector')
+    try:
+        recorder = KeyframeRecorder(store, Device())
+        recorder.start('synthetic')
+        recorder.thread.join(5)
+        assert not recorder.active
+        clips = recorder.clips
+        assert upload_once(clips.directory, bucket, collector_id=clips.collector_id) == 1
+        assert len(bucket.objects) == 2
+    finally:
+        store.close()
+    result = pull_once(tmp_path / 'cache', bucket, client.app.state.collector_receiver)
+    assert result == dict(imported=1, skipped=0, failed=0)
+    [session] = client.get('/api/capture/sessions').json()['items']
+    assert session['status'] == 'received'
+    assert len(client.get('/api/capture/sessions/' + session['id']).json()['frames']) == 2
+    assert client.get('/api/health').json()['counts']['evidence'] == 1
 
 
 def test_duplicate_samples_survive_import_and_restart(client, tmp_path, png):

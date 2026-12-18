@@ -47,6 +47,99 @@ class ClipTests(unittest.TestCase):
         return KeyframeRecorder(self.store, device, pages=NoTemplates(),
                                 policy=Policy(timeline_bytes=0, **options), clock=lambda: self.seconds)
 
+    def record_one_frame(self):
+        self.seconds = 0.
+
+        class Device:
+            def screenshot(_, device):
+                if not self.seconds:
+                    recorder.start_clip()
+                elif self.seconds == .5:
+                    recorder.stop()
+                self.seconds += .25
+                return self.image
+
+        recorder = self.recorder(Device())
+        recorder.start("synthetic")
+        recorder.thread.join(2)
+        session, = recorder.clips.sessions()
+        return recorder.clips, session["session_id"]
+
+    def test_redirected_clip_root_blocks_recovery_recording_export_and_sync(self):
+        from wangchuan_collector.bp_cloud import upload_once
+
+        clips, sid = self.record_one_frame()
+        outside = self.root / "external"
+        clips.directory.rename(outside)
+        if os.name == "nt":
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(clips.directory), str(outside)], check=True)
+            self.addCleanup(clips.directory.rmdir)
+        else:
+            clips.directory.symlink_to(outside, target_is_directory=True)
+        entered, resume = threading.Event(), threading.Event()
+
+        class Device:
+            def screenshot(_, device):
+                entered.set()
+                resume.wait(3)
+                return self.image
+
+        recorder = self.recorder(Device())
+        self.assertEqual(recorder.clips.sessions(), [])
+        recorder.start("synthetic")
+        try:
+            self.assertTrue(entered.wait(2))
+            with self.assertRaises(RuntimeError):
+                recorder.start_clip()
+        finally:
+            recorder.stop()
+            resume.set()
+            recorder.thread.join(2)
+        with self.assertRaises(ValueError):
+            clips.export(sid, self.root / "external.zip")
+        with self.assertRaises(ValueError):
+            upload_once(clips.directory, object())
+        self.assertEqual(list(outside.iterdir()), [outside / sid])
+
+    def test_stop_returns_while_disk_is_busy_then_seals_on_capture_thread(self):
+        self.seconds = 0.
+        blocked, resume, stopped = threading.Event(), threading.Event(), threading.Event()
+
+        class Device:
+            def screenshot(_, device):
+                if not self.seconds:
+                    recorder.start_clip()
+                self.seconds += .25
+                return self.image
+
+        def slow_disk(fd):
+            blocked.set()
+            resume.wait(3)
+
+        recorder = self.recorder(Device())
+        with patch("os.fsync", side_effect=slow_disk):
+            recorder.start("synthetic")
+            try:
+                self.assertTrue(blocked.wait(2))
+                stopper = threading.Thread(target=lambda: (recorder.stop(), stopped.set()))
+                stopper.start()
+                self.assertTrue(stopped.wait(.5))
+                self.assertTrue(recorder.active)
+            finally:
+                resume.set()
+                recorder.thread.join(3)
+        self.assertEqual(recorder.clips.sessions()[0]["frames"], 1)
+
+    def test_invalid_frame_is_rejected_by_history_and_export(self):
+        clips, sid = self.record_one_frame()
+        path = clips.directory / sid / "manifest.json"
+        data = json.loads(path.read_bytes())
+        data["frames"][0]["page_hint"] = "result"
+        path.write_text(json.dumps(data))
+        self.assertEqual(self.recorder(None).clips.sessions(), [])
+        with self.assertRaises(ValueError):
+            clips.export(sid, self.root / "bad.zip")
+
     def test_shared_feed_preserves_repeated_originals_and_real_intervals(self):
         self.seconds = 0.
         calls = []

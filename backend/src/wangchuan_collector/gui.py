@@ -317,6 +317,7 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
             replay.stop()
         if closing.is_set() and not recorder.active and not jobs and not monitor_thread.is_alive() and (
                 sync.thread is None or not sync.thread.is_alive()) and (
+                clips is None or clips.cloud is None or not clips.cloud.is_alive()) and (
                 replay is None or replay.thread is None or not replay.thread.is_alive()):
             root.destroy()
             return
@@ -344,7 +345,7 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
         closing.set()
         if clips and clips.cloud:
             clips.cloud.stop()
-            clips.cloud.join(0.1)
+            clips.cloud.join()
         for thread in (recorder.thread, sync.thread, monitor_thread, *jobs.values()):
             if thread and thread.is_alive():
                 thread.join()

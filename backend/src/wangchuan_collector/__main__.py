@@ -84,7 +84,7 @@ def _smoke_clips() -> int:
                         or len(archive.namelist()) != 2 or archive.read(name) != png):
                     return 1
             published = []
-            upload_once(recorder.clips.directory, OfflineBucket())
+            upload_once(recorder.clips.directory, OfflineBucket(), collector_id=store.collector_id)
             key = f"bp-sync/v1/manifests/{store.collector_id}/{sid}.json"
             return 0 if published == [("bp-sync/v1/" + name, png), (key, manifest)] else 1
         finally:

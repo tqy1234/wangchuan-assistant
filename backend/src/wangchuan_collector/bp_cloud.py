@@ -1,25 +1,18 @@
 """Opt-in synchronization of sealed BP clips. No network or credentials at import."""
 from contextlib import closing
-from datetime import datetime
 from hashlib import sha256
-import json
 from pathlib import Path
 import re
 import sqlite3
 import threading
-from uuid import UUID
 
-from .bp_cos import CosObjects, PREFIX, MAX_IMAGE, MAX_MANIFEST
-
-
-COMMON = {"kind", "schema_version", "session_id", "collector_id", "session_started_at"}
-BUNDLE = COMMON | {"session_ended_at", "expected_frames", "frames"}
-FRAME = COMMON | {"frame_id", "sequence", "captured_at", "elapsed_ms", "image_sha256", "page_hint"}
+from .bp_manifest import MAX_MANIFEST, parse_manifest, redirected
+from .bp_cos import CosObjects, PREFIX, MAX_IMAGE
 
 
 def _read(path, limit):
     try:
-        if path.is_symlink() or not path.is_file():
+        if redirected(path) or not path.is_file():
             raise ValueError("片段文件缺失或路径无效")
         with path.open("rb") as stream:
             data = stream.read(limit + 1)
@@ -30,53 +23,11 @@ def _read(path, limit):
     return data
 
 
-def _uuid(value):
-    return isinstance(value, str) and str(UUID(value)) == value
-
-
-def _instant(value):
-    dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    if dt.tzinfo is None or "T" not in value:
-        raise ValueError("片段时间缺少时区")
-    return dt
-
-
-def _unique(pairs):
-    result = dict(pairs)
-    if len(result) != len(pairs):
-        raise ValueError("片段清单有重复字段")
-    return result
-
-
-def _manifest(raw, session):
-    m = json.loads(raw, object_pairs_hook=_unique)
-    if (not isinstance(m, dict) or m.keys() != BUNDLE or m["kind"] != "wangchuan-capture-bundle"
-            or type(m["schema_version"]) is not int or m["schema_version"] != 1
-            or not _uuid(m["collector_id"]) or m["session_id"] != session or not _uuid(session)
-            or not isinstance(m["frames"], list) or type(m["expected_frames"]) is not int
-            or not 0 < len(m["frames"]) == m["expected_frames"] <= 20_000):
-        raise ValueError("BP 清单无效")
-    start, end = _instant(m["session_started_at"]), _instant(m["session_ended_at"])
-    seen = set()
-    for index, frame in enumerate(m["frames"], 1):
-        if (not isinstance(frame, dict) or frame.keys() != FRAME
-                or frame["kind"] != "wangchuan-capture-frame" or frame["page_hint"] != "bp"
-                or type(frame["schema_version"]) is not int or any(frame[k] != m[k] for k in COMMON - {"kind"})
-                or not _uuid(frame["frame_id"]) or frame["frame_id"] in seen
-                or type(frame["sequence"]) is not int or frame["sequence"] != index
-                or type(frame["elapsed_ms"]) is not int or not 0 <= frame["elapsed_ms"] < 2**63
-                or not re.fullmatch("[0-9a-f]{64}", frame["image_sha256"])
-                or not start <= _instant(frame["captured_at"]) <= end):
-            raise ValueError("BP 截图记录无效")
-        seen.add(frame["frame_id"])
-    return m
-
-
-def upload_once(directory, objects, *, cancelled=lambda: False):
+def upload_once(directory, objects, *, collector_id=None, cancelled=lambda: False):
     """Publish immutable manifests last. One durable receipt per verified object."""
     root = Path(directory)
     receipts = root / ".bp-sync.sqlite3"
-    if root.is_symlink() or receipts.is_symlink():
+    if redirected(root) or redirected(receipts):
         raise ValueError("同步目录不能使用链接")
     if not root.exists():
         return 0
@@ -102,13 +53,18 @@ def upload_once(directory, objects, *, cancelled=lambda: False):
 
         def upload_clip(folder):
             path = folder / "manifest.json"
+            if not re.fullmatch(r"[0-9a-f-]{36}", folder.name):
+                return 0
+            if redirected(folder):
+                raise ValueError("片段路径无效")
             if not path.is_file():
                 return 0
-            if (folder.resolve() != root.resolve() / folder.name
-                    or (folder / "images").resolve() != root.resolve() / folder.name / "images"):
-                raise ValueError("片段路径无效")
             raw = _read(path, MAX_MANIFEST)
-            manifest = _manifest(raw, folder.name)
+            manifest = parse_manifest(raw, folder.name)
+            if collector_id is not None and manifest["collector_id"] != collector_id:
+                return 0
+            if redirected(folder / "images"):
+                raise ValueError("片段路径无效")
             key = f"{PREFIX}manifests/{manifest['collector_id']}/{folder.name}.json"
             digest = sha256(raw).hexdigest()
             if confirmed(key, digest):
@@ -141,7 +97,8 @@ def upload_once(directory, objects, *, cancelled=lambda: False):
 class CloudSync:
     """One worker at a time. Stop or restart at the next object boundary."""
 
-    def __init__(self, directory):
+    def __init__(self, directory, *, collector_id=None):
+        self.collector_id = collector_id
         self.directory = Path(directory)
         self._lock = threading.Lock()
         self._thread = None
@@ -167,6 +124,10 @@ class CloudSync:
         with self._lock:
             self._event.set()
             self._status = "正在停止云同步" if self._thread else "云同步已停止"
+
+    def is_alive(self):
+        with self._lock:
+            return self._thread is not None and self._thread.is_alive()
 
     def join(self, timeout=None):
         with self._lock:
@@ -197,7 +158,8 @@ class CloudSync:
             self._report(event, "正在同步已结束的 BP 片段")
             while not event.is_set():
                 try:
-                    total += upload_once(self.directory, remote, cancelled=event.is_set)
+                    total += upload_once(self.directory, remote, collector_id=self.collector_id,
+                                         cancelled=event.is_set)
                 except Exception as exc:
                     # Never send exception strings, HTTP headers or local paths to the GUI.
                     reason = ("片段或远端对象校验失败，请核对存储桶配置" if isinstance(exc, ValueError)

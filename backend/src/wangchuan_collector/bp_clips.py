@@ -13,11 +13,8 @@ import zipfile
 
 from wangchuan.capture_adb import MAX_PNG_BYTES
 
+from .bp_manifest import MAX_FRAMES, MAX_MANIFEST, parse_manifest, redirected, validate_manifest
 from .store import atomic_write
-
-# v1 collector_protocol limits, without bringing Pydantic into the standalone collector.
-MAX_FRAMES = 20_000
-MAX_MANIFEST = 16 * 1024**2
 
 
 class BPClips:
@@ -39,31 +36,34 @@ class BPClips:
 
     def _read_manifest(self, folder):
         path = folder / "manifest.json"
-        if path.is_symlink() or path.stat().st_size > MAX_MANIFEST:
+        if redirected(path) or path.stat().st_size > MAX_MANIFEST:
             raise ValueError("BP 清单无效")
-        data = json.loads(path.read_bytes())
-        if (data["session_id"] != folder.name or data["collector_id"] != self.collector_id
-                or not isinstance(data["session_started_at"], str)
-                or not 0 < len(data["frames"]) == data["expected_frames"] <= MAX_FRAMES):
+        data = parse_manifest(path.read_bytes(), folder.name)
+        if data["collector_id"] != self.collector_id:
             raise ValueError("BP 片段信息不一致")
         return data
 
     def _recover(self):
+        if redirected(self.directory):
+            raise OSError("BP 目录不能使用链接")
         if not self.directory.is_dir():
             return
         for folder in self.directory.iterdir():
-            if not re.fullmatch(r"[0-9a-f-]{36}", folder.name) or folder.is_symlink() or not folder.is_dir():
+            if not re.fullmatch(r"[0-9a-f-]{36}", folder.name) or redirected(folder) or not folder.is_dir():
                 continue
             try:
                 if str(UUID(folder.name)) != folder.name:
                     continue
-                self.used_bytes += sum(p.stat().st_size for p in (folder / "images").glob("*.png"))
+                if redirected(folder / "images"):
+                    raise ValueError
+                self.used_bytes += sum(p.stat().st_size for p in (folder / "images").glob("*.png")
+                                       if not redirected(p))
                 manifest = folder / "manifest.json"
                 journal = folder / "frames.jsonl"
                 if manifest.is_file():
                     self._remember(self._read_manifest(folder))
                 elif journal.is_file():
-                    if journal.is_symlink() or journal.stat().st_size > MAX_MANIFEST:
+                    if redirected(journal) or journal.stat().st_size > MAX_MANIFEST:
                         raise ValueError
                     frames = []
                     with journal.open("rb") as stream:
@@ -78,8 +78,8 @@ class BPClips:
                                 raise ValueError
                             frames.append(frame)
                     if frames:
-                        self._seal(folder, frames, frames[-1]["captured_at"])
-            except (KeyError, ValueError, TypeError, OSError):
+                        self._seal(folder, frames, frames[-1]["captured_at"], recovered=True)
+            except (KeyError, ValueError, TypeError, OSError, AttributeError, OverflowError, RecursionError):
                 self._status["error"] = "部分 BP 片段恢复失败，原始文件已保留"
         self._history.sort(key=lambda row: row["started_at"], reverse=True)
 
@@ -87,11 +87,15 @@ class BPClips:
         self._history.insert(0, dict(session_id=data["session_id"], started_at=data["session_started_at"],
                                      frames=data["expected_frames"]))
 
-    def _seal(self, folder, frames, ended_at):
+    def _seal(self, folder, frames, ended_at, *, recovered=False):
+        if redirected(self.directory) or redirected(folder):
+            raise OSError("BP 片段路径无效")
         manifest = dict(kind="wangchuan-capture-bundle", schema_version=1,
                         collector_id=self.collector_id, session_id=folder.name,
                         session_started_at=frames[0]["session_started_at"], session_ended_at=ended_at,
                         expected_frames=len(frames), frames=frames)
+        if recovered:
+            validate_manifest(manifest, folder.name)
         atomic_write(folder / "manifest.json", json.dumps(manifest).encode())
         self._remember(manifest)
         (folder / "frames.jsonl").unlink(missing_ok=True)
@@ -106,6 +110,8 @@ class BPClips:
         with self._lock:
             if self.session_id:
                 return self.session_id
+            if redirected(self.directory):
+                raise RuntimeError("BP 目录不能使用链接")
             if self.used_bytes >= self.budget:
                 raise RuntimeError("BP 录制容量已满，请备份并移出旧片段后重启")
             sid = str(uuid4())
@@ -129,6 +135,9 @@ class BPClips:
                 self.stop("BP 写入失败，已停止本段录制，请检查磁盘空间")
 
     def _write_frame(self, sid, raw, captured_at, captured):
+        if (redirected(self.directory) or redirected(self._folder) or redirected(self._folder / "images")
+                or redirected(self._folder / "frames.jsonl")):
+            raise OSError("BP 片段路径无效")
         elapsed = max(0, round((captured - self._started) * 1000))
         digest = hashlib.sha256(raw).hexdigest()
         image = self._folder / "images" / f"{digest}.png"
@@ -178,7 +187,7 @@ class BPClips:
         if str(UUID(session_id)) != session_id or not any(s["session_id"] == session_id for s in self._history):
             raise ValueError("只能导出已结束的录制")
         folder = self.directory / session_id
-        if folder.is_symlink() or (folder / "images").is_symlink():
+        if redirected(self.directory) or redirected(folder) or redirected(folder / "images"):
             raise ValueError("BP 片段路径无效")
         data = self._read_manifest(folder)
         with tempfile.NamedTemporaryFile(dir=output.parent, delete=False) as stream:
@@ -196,7 +205,7 @@ class BPClips:
                     seen.add(digest)
                     name = f"images/{digest}.png"
                     image = folder / name
-                    if image.is_symlink() or image.stat().st_size > MAX_PNG_BYTES:
+                    if redirected(image) or image.stat().st_size > MAX_PNG_BYTES:
                         raise ValueError("BP 图片无效")
                     raw = image.read_bytes()
                     if hashlib.sha256(raw).hexdigest() != digest:

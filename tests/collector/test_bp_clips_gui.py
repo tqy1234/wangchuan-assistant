@@ -34,7 +34,7 @@ class ClipGuiTests(unittest.TestCase):
         self.buttons = self.view.buttons
         self.status = dict(active=False, frames=0, gaps=0, bytes=0, error='')
         self.history = []
-        clips = SimpleNamespace(directory=self.data / 'bp-clips', used_bytes=0,
+        clips = SimpleNamespace(directory=self.data / 'bp-clips', collector_id='my-device', used_bytes=0,
                                 status=lambda: self.status.copy(), sessions=lambda: self.history.copy())
         self.recorder = SimpleNamespace(active=False, clips=clips,
             policy=SimpleNamespace(clip_budget_bytes=4 * 1024**3),
@@ -102,8 +102,8 @@ class ClipGuiTests(unittest.TestCase):
         uploads = []
         running = []
         class Cloud:
-            def __init__(self, directory):
-                self.directory = directory
+            def __init__(self, directory, *, collector_id):
+                self.directory = directory, collector_id
 
             def start(self):
                 uploads.append(self.directory)
@@ -124,7 +124,7 @@ class ClipGuiTests(unittest.TestCase):
             self.assertFalse(uploads)
             enable.invoke()
             self.refresh()
-            self.assertEqual(uploads, [self.data / 'bp-clips'])
+            self.assertEqual(uploads, [(self.data / 'bp-clips', 'my-device')])
             self.assertIn('模拟同步中', self.panel.cloud_status.get())
             self.buttons['clip-retry'].invoke()
             self.assertEqual(len(uploads), 2)
@@ -138,7 +138,7 @@ class ClipGuiTests(unittest.TestCase):
             self.assertTrue(enable.instate(['disabled']))
 
     def test_cloud_setup_failure_leaves_local_controls_usable_and_no_credentials_visible(self):
-        def unavailable(directory):
+        def unavailable(directory, *, collector_id):
             raise ValueError('COS_SECRET_KEY=private-value')
 
         self.recorder.active = True
