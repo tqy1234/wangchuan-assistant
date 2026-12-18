@@ -13,6 +13,7 @@ from pathlib import Path
 from PIL import Image, ImageChops, ImageStat
 from wangchuan.capture_adb import AdbProblem
 
+from .bp_clips import BPClips
 from .pages import Pages
 from .store import utc_now
 
@@ -37,6 +38,7 @@ class Policy:
     budget_bytes: int = 4 * 1024**3
     timeline_bytes: int = 512 * 1024**2
     mae_threshold: float = 6
+    clip_budget_bytes: int = 4 * 1024**3
 
 
 class LimitReached(Exception):
@@ -92,6 +94,8 @@ class Recorder:
         self.clock, self.now = clock, now
         self.pages = pages or Pages(store.directory)
         self.timeline = Timeline(store.directory / "timeline", self.policy.timeline_bytes)
+        self.clips = BPClips(store, clock, now, self.policy.clip_budget_bytes)
+        self._lifecycle = threading.Lock()
         self.stop_event = threading.Event()
         self.wake_event = threading.Event()
         self.thread = None
@@ -149,9 +153,22 @@ class Recorder:
         self.thread = threading.Thread(target=self.run, args=(device_id,), name="collector-capture", daemon=True)
         self.thread.start()
 
+    def start_clip(self):
+        with self._lifecycle:
+            if not self.active or self.stop_event.is_set():
+                raise RuntimeError("请先启动采集")
+            sid = self.clips.start()
+            self.wake_event.set()
+            return sid
+
+    def stop_clip(self):
+        self.clips.stop()
+
     def stop(self):
-        self.stop_event.set()
-        self.wake_event.set()
+        with self._lifecycle:
+            self.stop_event.set()
+            self.wake_event.set()
+            self.stop_clip()
 
     def _room(self, size: int):
         over = self.store.image_bytes + size - self.policy.budget_bytes
@@ -302,9 +319,12 @@ class Recorder:
                 try:
                     if rediscover:
                         self.adb.discover()
+                    clip_id = self.clips.session_id
                     raw = self.adb.screenshot(device_id)
                     self._publish_live(raw, observation_started)
-                    if self._live is None or observation_started >= next_sample or rediscover:
+                    if clip_id:
+                        self.clips.append(clip_id, raw, self.now(), self.clock())
+                    if observation_started >= next_sample or rediscover:
                         captured_at = self.now()
                         elapsed_ms = max(0, int((self.clock() - started) * 1000))
                         self.observe(raw, elapsed_ms, captured_at)
@@ -315,9 +335,9 @@ class Recorder:
                     self._publish_live(None, observation_started)
                     self.status = "截图暂时失败；正在重试本机 MuMu，已有截图保留"
                     rediscover = True
-                # Extra reads are ephemeral. Keep normal page classification and PNG cadence.
+                # Extra reads only go to the active feed and/or clip. Keep normal page classification and PNG cadence.
                 wake = next_sample if not rediscover else observation_started + self._interval()
-                if self._live is not None and not rediscover:
+                if (self._live is not None or self.clips.session_id) and not rediscover:
                     wake = min(wake, observation_started + .2)
                 self.wake_event.wait(max(0, wake - self.clock()))
                 self.wake_event.clear()
@@ -328,6 +348,7 @@ class Recorder:
             interrupted = True
             self.status = "采集中断：本地截图或存储异常；已保存数据保留"
         finally:
+            self.stop()
             self._publish_live(None, self.clock())
             if self.session_id:
                 try:
