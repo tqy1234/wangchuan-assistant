@@ -1382,7 +1382,20 @@ Windows 验收按手记录端到端 P50、P95、有效建议覆盖率及第 4 �
 
 本机通过 MLX 运行 Qwen3-0.6B-4bit。24 次请求中 23 次在第 4 秒前通过校验并模拟展示，1 次失败。按全部手次计，有效解释占 23/30（76.7%）。成功手次从模拟开手到解释展示的耗时 P50 为 383.367 毫秒，P95 为 393.838 毫秒。模型只从本地生成、可核实的短句中选择首选名士的依据和风险。本次未评估开放式推理、实战人工确认耗时或公网付费服务。
 
-**A2 归档**。已完成合成数据离线演练和腾讯云 COS 模拟测试。未开通云资源或上传数据，目标私有桶的权限、加密、读回及空目录恢复仍待实测。详见[归档操作](archive.md)。
+**A2 归档**。上海私有 COS 已通过控制台完成合成数据和授权首批 3.30 GB 快照的上传、下载和恢复校验，保留本地原件。该次归档独立于下述自动同步。详见[归档操作](archive.md)。
+
+<a id="bp-clips"></a>
+
+## 8.35 连续 BP 采集与增量同步（2026-12-18 已确认）
+
+用户已确认 Windows 连续采集、自动增量上云、Mac 自动同步入库、断点续传和去重。验收边界为采集器与导出包、桌面操作、云对象接口及中断恢复、Mac 导入和 Windows EXE。使用独立功能分支构建。真实云联调须使用另行配置的最小权限凭据，禁止内置账号、密钥、个人数据或复用浏览器登录态。
+
+- C1 已启动采集后手动开始一段 BP，进入对决即结束。共享同一次 ADB 截图，目标间隔 200 ms，保留全尺寸 PNG、每次采样顺序、时间及超过 600 ms 的间隔统计。慢设备如实提示，普通关键帧和实时建议保持独立。容量受限，停止或异常退出后可恢复已写帧。Recorder 暴露 start_clip()、stop_clip()、clips。clips.directory 为采集目录下 bp-clips，clips.status() 返回字典 active、frames、gaps、bytes、error，clips.sessions() 返回最新优先的字典列表 session_id、started_at、frames，clips.export(session_id, output) 生成兼容包。
+- C2 桌面提供显眼的开始、结束、进度与历史导出。无模板、模型、版本或云凭据也能记录。明确提示整屏录制。云默认关，手动启用后仅处理此设备 BP 目录内已封口的全部片段，事先说明范围，后台执行，可停止、可重试，关闭应用不删除本地。与关键帧 ACK 分开。
+- C1/C3/C4 统一格式为 bp-clips/<session_id>/images/<sha256>.png，最后原子发布 manifest.json，内容为现有 wangchuan-capture-bundle v1，独立 UUID 会话，page_hint=bp。重复截图保留多条时间记录。云端固定前缀 bp-sync/v1/，images/<sha256>.png 跨片去重，manifests/<collector_id>/<session_id>.json 最后发布。断点粒度为单图，未完成的图重传，已确认的图复用。对象冲突拒绝覆盖。
+- C3 wangchuan_collector.bp_cloud 提供 CosObjects.from_env()，凭据 COS_BUCKET、COS_REGION（仅 ap-shanghai）、COS_SECRET_ID、COS_SECRET_KEY、可选 COS_SESSION_TOKEN，仅访问指定桶 HTTPS 私有对象。put_if_absent(key, data)、get(key, limit)、list_keys(prefix) 支持完整性核验、分页和有界读取。CloudSync(directory) 的 start()、stop()、status() -> str 接入桌面，upload_once(directory, objects) 提供单轮增量。无秘密日志，失败退避，本地回执绑定目标桶，不能按文件名信任损坏内容。
+- C4 Mac 通过 python -m wangchuan.bp_pull --once 或 --watch 轮询已发布清单，按需下载、重启复用已验 SHA 的本地缓存，限制数量、大小、路径并检查身份，重建兼容包交给现有 CollectorReceiver.import_bundle，成功才记本地回执。重复导入幂等，损坏拒收。保留手动 ZIP 路径。无须公网开放 Mac 或变更 SQLite。
+- C5 合成连续帧、断网恢复、重复内容、接收端真实临时数据库与冻结 EXE 冒烟分别验收。记录可复现步骤，另列实机帧率、真实 COS 权限和联网费用等尚未实测项。
 
 ## 9. 本地 main 改动整合（2026-11-30）
 
