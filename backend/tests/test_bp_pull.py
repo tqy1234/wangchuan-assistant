@@ -1,0 +1,170 @@
+"""Synthetic private bucket to an isolated Mac service and its real database."""
+import hashlib
+import json
+from uuid import uuid4
+
+from wangchuan.bp_pull import pull_once
+
+
+class Bucket:
+    bucket = 'test-123'
+    region = 'ap-shanghai'
+
+    def __init__(self):
+        self.objects = {}
+        self.downloads = []
+
+    def list_keys(self, prefix):
+        return (key for key in self.objects if key.startswith(prefix))
+
+    def get(self, key, limit):
+        self.downloads.append(key)
+        data = self.objects[key]
+        if len(data) > limit:
+            raise ValueError('too large')
+        return data
+
+    def publish(self, *images):
+        identity = dict(collector_id=str(uuid4()), session_id=str(uuid4()), schema_version=1,
+                        session_started_at='2026-12-18T10:00:00Z')
+        frames = []
+        for sequence, image in enumerate(images, 1):
+            digest = hashlib.sha256(image).hexdigest()
+            self.objects[f'bp-sync/v1/images/{digest}.png'] = image
+            frames.append(dict(**identity, kind='wangchuan-capture-frame', frame_id=str(uuid4()),
+                               sequence=sequence, page_hint='bp', image_sha256=digest,
+                               elapsed_ms=sequence * 1000, captured_at=f'2026-12-18T10:00:{sequence:02d}Z'))
+        manifest = dict(**identity, kind='wangchuan-capture-bundle', frames=frames,
+                        expected_frames=len(frames), session_ended_at='2026-12-18T10:01:00Z')
+        key = 'bp-sync/v1/manifests/{collector_id}/{session_id}.json'.format(**identity)
+        self.objects[key] = json.dumps(manifest).encode()
+        return key
+
+
+def test_duplicate_samples_survive_import_and_restart(client, tmp_path, png):
+    bucket = Bucket()
+    bucket.publish(png, png)
+    receiver = client.app.state.collector_receiver
+    cache = tmp_path / 'cache'
+    assert pull_once(cache, bucket, receiver) == dict(imported=1, skipped=0, failed=0)
+    bucket.downloads.clear()
+    assert pull_once(cache, bucket, receiver)['skipped'] == 1
+    assert not bucket.downloads
+    [session] = client.get('/api/capture/sessions').json()['items']
+    assert session['status'] == 'received'
+    assert len(client.get('/api/capture/sessions/' + session['id']).json()['frames']) == 2
+    assert client.get('/api/health').json()['counts']['evidence'] == 1
+
+
+def test_bad_image_never_reaches_receiver_and_retry_reuses_verified_image(client, tmp_path, png):
+    bucket = Bucket()
+    other = png + b'other'
+    bucket.publish(png, other)
+    first, second, _ = list(bucket.objects)
+    bucket.objects[second] = b'truncated'
+    cache = tmp_path / 'cache'
+    receiver = client.app.state.collector_receiver
+    assert pull_once(cache, bucket, receiver)['failed'] == 1
+    assert not client.get('/api/capture/sessions').json()['items']
+    bucket.objects[second] = other
+    assert pull_once(cache, bucket, receiver)['imported'] == 1
+    assert bucket.downloads.count(first) == 1
+    assert bucket.downloads.count(second) == 2
+    bucket.bucket = 'another-456'
+    (cache / 'images' / first.split('/')[-1]).write_bytes(b'corrupt cache')
+    assert pull_once(cache, bucket, receiver)['imported'] == 1
+    assert bucket.downloads.count(first) == 2
+    assert bucket.downloads.count(second) == 2
+    assert len(client.get('/api/capture/sessions').json()['items']) == 1
+
+
+def test_invalid_keys_identity_or_page_do_not_block_valid_clip(client, tmp_path, png):
+    bucket = Bucket()
+    key = bucket.publish(png)
+    bucket.objects[key.replace('manifests/', 'manifests/../')] = bucket.objects.pop(key)
+    key = bucket.publish(png)
+    bucket.objects[key.rsplit('/', 1)[0] + f'/{uuid4()}.json'] = bucket.objects.pop(key)
+    key = bucket.publish(png)
+    bucket.objects[key] = bucket.objects[key].replace(b'"bp"', b'"result"')
+    bucket.publish()
+    bucket.publish(png)
+    result = pull_once(tmp_path, bucket, client.app.state.collector_receiver)
+    assert result == dict(imported=1, skipped=0, failed=4)
+    assert not any('..' in key for key in bucket.downloads)
+    assert len(client.get('/api/capture/sessions').json()['items']) == 1
+
+
+def test_partial_ack_is_retried_idempotently(client, tmp_path, png):
+    receiver = client.app.state.collector_receiver
+
+    class IncompleteReply:
+        def import_bundle(self, path):
+            return {**receiver.import_bundle(path), 'imported_frames': 1}
+
+    bucket = Bucket()
+    bucket.publish(png, png)
+    assert pull_once(tmp_path, bucket, IncompleteReply())['failed'] == 1
+    assert pull_once(tmp_path, bucket, receiver)['imported'] == 1
+    assert len(client.get('/api/capture/sessions').json()['items']) == 1
+
+
+def test_local_transport_streams_authenticated_zip_to_running_service(client, tmp_path, png, monkeypatch):
+    from wangchuan import bp_pull
+
+    class InProcessHTTP:
+        def __init__(self, host, port, timeout):
+            assert (host, port) == ('127.0.0.1', 8765)
+
+        def request(self, method, url, body=None, headers=None):
+            if body is not None:
+                assert not isinstance(body, bytes)
+                body = b''.join(body)
+                assert int(headers['Content-Length']) == len(body)
+            self.response = client.request(method, url, content=body, headers=headers or {})
+
+        def getresponse(self):
+            self.status = self.response.status_code
+            return self
+
+        def read(self, limit):
+            return self.response.content[:limit]
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(bp_pull, 'HTTPConnection', InProcessHTTP)
+    bucket = Bucket()
+    bucket.publish(png)
+    assert pull_once(tmp_path, bucket, bp_pull.LocalReceiver())['imported'] == 1
+    assert client.get('/api/health').json()['counts']['evidence'] == 1
+
+
+def test_cli_retries_without_logging_cloud_secrets(monkeypatch, tmp_path, capsys):
+    import sys
+    import time
+    from types import SimpleNamespace
+
+    from wangchuan import bp_pull
+
+    class OfflineBucket(Bucket):
+        @classmethod
+        def from_env(cls):
+            return cls()
+
+        def list_keys(self, prefix):
+            raise OSError('private credential')
+
+    monkeypatch.setenv('WANGCHUAN_DATA_DIR', str(tmp_path))
+    monkeypatch.setitem(sys.modules, 'wangchuan_collector.bp_cloud', SimpleNamespace(CosObjects=OfflineBucket))
+    assert bp_pull.main(['--once']) == 1
+    delays = []
+
+    def interrupt(delay):
+        delays.append(delay)
+        if len(delays) == 2:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(time, 'sleep', interrupt)
+    assert bp_pull.main(['--watch']) == 0
+    assert 0 < delays[0] < delays[1]
+    assert 'private credential' not in str(capsys.readouterr())
