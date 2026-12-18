@@ -1394,7 +1394,7 @@ Windows 验收按手记录端到端 P50、P95、有效建议覆盖率及第 4 �
 - C2 桌面提供显眼的开始、结束、进度与历史导出。无模板、模型、版本或云凭据也能记录。明确提示整屏录制。云默认关，手动启用后仅处理此设备 BP 目录内已封口的全部片段，事先说明范围，后台执行，可停止、可重试，关闭应用不删除本地。与关键帧 ACK 分开。
 - C1/C3/C4 统一格式为 bp-clips/<session_id>/images/<sha256>.png，最后原子发布 manifest.json，内容为现有 wangchuan-capture-bundle v1，独立 UUID 会话，page_hint=bp。重复截图保留多条时间记录。云端固定前缀 bp-sync/v1/，images/<sha256>.png 跨片去重，manifests/<collector_id>/<session_id>.json 最后发布。断点粒度为单图，未完成的图重传，已确认的图复用。对象冲突拒绝覆盖。
 - C3 wangchuan_collector.bp_cloud 提供 CosObjects.from_env()，凭据 COS_BUCKET、COS_REGION（仅 ap-shanghai）、COS_SECRET_ID、COS_SECRET_KEY、可选 COS_SESSION_TOKEN，仅访问指定桶 HTTPS 私有对象。put_if_absent(key, data)、get(key, limit)、list_keys(prefix) 支持完整性核验、分页和有界读取。CloudSync(directory) 的 start()、stop()、status() -> str 接入桌面，upload_once(directory, objects) 提供单轮增量。无秘密日志，失败退避，本地回执绑定目标桶，不能按文件名信任损坏内容。
-- C4 Mac 通过 python -m wangchuan.bp_pull --once 或 --watch 轮询已发布清单，按需下载、重启复用已验 SHA 的本地缓存，限制数量、大小、路径并检查身份，重建兼容包交给现有 CollectorReceiver.import_bundle，成功才记本地回执。重复导入幂等，损坏拒收。保留手动 ZIP 路径。无须公网开放 Mac 或变更 SQLite。
+- C4 Mac 通过 python -m wangchuan.bp_pull --once 或 --watch 轮询已发布清单，按需下载、重启复用已验 SHA 的本地缓存，限制数量、大小、路径并检查身份。重建兼容包后仅通过本机 127.0.0.1:8765 的 /api/collectors/import 交给现有 CollectorReceiver.import_bundle，保持主服务单写者，完整确认才记本地回执。正常轮询每 30 秒一次，失败退避至最多 300 秒。重复导入幂等，损坏拒收。保留手动 ZIP 路径。无须公网开放 Mac 或变更 SQLite。
 - C5 合成连续帧、断网恢复、重复内容、接收端真实临时数据库与冻结 EXE 冒烟分别验收。记录可复现步骤，另列实机帧率、真实 COS 权限和联网费用等尚未实测项。
 
 ## 9. 本地 main 改动整合（2026-11-30）
