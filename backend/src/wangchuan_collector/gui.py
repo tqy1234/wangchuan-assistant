@@ -11,6 +11,7 @@ import time
 import tkinter as tk
 from tkinter import filedialog
 
+from .bp_clips_gui import ClipPanel
 from .gui_layout import CollectorView
 from .pages import LABELS, PageProblem
 from .transport import HttpTransport
@@ -171,6 +172,7 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
     if not keyframes:
         view.retention_box.configure(command=retention)
 
+    clips = ClipPanel(view, recorder, job, messages) if hasattr(recorder, 'clips') else None
     replay_panel = None
     if replay:
         from .replay_gui import ReplayPanel
@@ -212,6 +214,8 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
             closing.set()
             recorder.stop()
             sync.stop()
+            if clips:
+                clips.close()
             view.status_short.set('正在安全退出')
             view.notice.set('等待末帧、传输及导出完成，随后关闭程序。')
             for button in view.buttons.values():
@@ -266,7 +270,7 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
             elif kind == 'status':
                 pending, all_sessions = event[1:]
                 view.sync_status.set(f"待传截图 {pending} 张 · {sync.last_error or sync.last_success or '等待回传'}" if paired
-                                     else f'未配对：{pending} 张截图保存在本机，不会自动上传。')
+                                     else f'局域网未配对：{pending} 张普通采集截图待传。BP 云同步单独设置。')
                 sessions = [s for s in all_sessions if s['state'] in ('stopped', 'interrupted')]
                 if sessions != export_sessions:
                     index = view.session_box.current()
@@ -288,6 +292,8 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
         last_active = active
         view.capture_status.set(recorder.status)
         if not closing.is_set():
+            if clips:
+                clips.update(jobs)
             view.status_short.set('采集任务运行中' if active else '已就绪' if devices else
                                   '可离线复盘' if view.current == 'coach' else '等待设备')
             view.buttons['start'].configure(state='disabled' if active or not devices else 'normal')
@@ -336,6 +342,9 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
         recorder.stop()
         sync.stop()
         closing.set()
+        if clips and clips.cloud:
+            clips.cloud.stop()
+            clips.cloud.join(0.1)
         for thread in (recorder.thread, sync.thread, monitor_thread, *jobs.values()):
             if thread and thread.is_alive():
                 thread.join()

@@ -71,7 +71,7 @@ class ScrollPage(ttk.Frame):
 
 
 class CollectorView:
-    NAV = [('capture', '采集'), ('replay', '本地复盘'), ('transfer', '回传分析'),
+    NAV = [('capture', '采集 · 连续 BP'), ('replay', '本地复盘'), ('transfer', '回传分析'),
            ('calibration', '页面校准'), ('settings', '设置与空间')]
 
     def __init__(self, root, *, keyframes, replay_enabled, data_directory, config, release_enabled,
@@ -96,7 +96,7 @@ class CollectorView:
         self.notice = tk.StringVar(value='先启动 MuMu，再发现设备。无需配对 Mac 即可开始本地采集。')
         self.capture_status = tk.StringVar(value='尚未开始采集')
         self.status_short = tk.StringVar(value='等待设备')
-        self.sync_status = tk.StringVar(value='未配对：数据只保存在本机')
+        self.sync_status = tk.StringVar(value='局域网未配对，BP 云同步单独设置。')
         self.template_status = tk.StringVar()
         self.space_warning = tk.StringVar()
         self.space_status = tk.StringVar(value='正在读取本地空间…')
@@ -128,7 +128,8 @@ class CollectorView:
                   foreground=COLORS['amber']).pack(side='left', padx=10)
         self.buttons['stop-top'] = ttk.Button(top, text='停止采集', state='disabled')
         self.buttons['stop-top'].pack(side='right', padx=(12, 0))
-        ttk.Label(top, text='关键帧模式' if keyframes else '旧变化帧策略', style='Note.TLabel').pack(side='right')
+        self.capture_mode = ttk.Label(top, text='关键帧模式' if keyframes else '旧变化帧策略', style='Note.TLabel')
+        self.capture_mode.pack(side='right')
         self.stack = ttk.Frame(workspace)
         self.stack.grid(row=1, column=0, sticky='nsew')
         self.stack.rowconfigure(0, weight=1)
@@ -216,6 +217,8 @@ class CollectorView:
         self.buttons['start'].configure(state='disabled')
         self.button(action, 'stop', '停止采集')
         self.buttons['stop'].configure(state='disabled')
+        self.clip_host = ttk.Frame(body)
+        self.clip_host.pack(fill='x')
         current = self.section(body, '本次采集')
         self.note(current, variable=self.capture_summary)
         self.note(current, variable=self.capture_status)
@@ -239,6 +242,8 @@ class CollectorView:
     def _transfer(self, replay_enabled):
         body = self.pages['transfer'].body
         self.intro(body, '把其他测试机的数据带回来：查看和分析用报告包，导入 Mac 主库用采集包。两种 ZIP 不能混用。')
+        self.clip_transfer_host = ttk.Frame(body)
+        self.clip_transfer_host.pack(fill='x')
         report = self.section(body, '报告包 · 发回复盘与分析')
         self.note(report, '包含 HTML、Markdown、JSON、分析上下文和引用图片。可通过你选择的文件传输方式发回；解压后直接看图，或把必要内容交给大模型分析。不是自动分析结论。')
         self.report_export_hint = tk.StringVar(value='先到“本地复盘”选择一个会话。')
@@ -283,7 +288,7 @@ class CollectorView:
 
     def _settings(self, keyframes):
         body = self.pages['settings'].body
-        self.intro(body, '本地使用无需配对。只有你配置 Mac 接收端后，程序才会回传截图。')
+        self.intro(body, '局域网回传需配对 Mac。连续 BP 的云同步在「回传分析」单独开启。')
         pair = self.section(body, 'Mac 接收端')
         self.note(pair, '可信局域网或私有组网地址，例如 http://192.168.1.10:8766。配对码由 Mac“Windows 接入”生成，六位数字、5分钟有效。')
         self.server_entry = ttk.Entry(pair, textvariable=self.server)
