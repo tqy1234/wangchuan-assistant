@@ -1,5 +1,13 @@
 # 忘川个人 BP 助手
 
+## 在 Windows 录一局连续 BP
+
+解压试用包，核对 `build-info.json` 中的 `source_commit` 和 `SHA256SUMS.txt`，启动 MuMu 并开启 ADB。双击 `WangchuanCollector.exe`，在“采集 · 连续 BP”点“发现设备”，选中设备并点“开始采集”。进入选人页点 **开始录制 BP**，进入对决立即点 **结束 BP**。会保存模拟器整屏原图，请避开私人聊天。无需模板、模型、版本确认、配对或云账号。
+
+点“历史与同步”，按时间选片段，点“导出 BP 采集包”。只想反馈一局时，先检查 ZIP 内容，再通过私密渠道分享该包和漏采时间。Mac 可在“Windows 接入”点“校验并导入采集包”。也可在两端配置[私有 COS 增量同步](docs/bp-sync.md)（随包《BP 云同步.md》）。默认关闭，开启后会上传当前数据目录中**全部已结束的 BP 片段**，包括历史和之后录制的片段。
+
+目标间隔 200 毫秒，实际速度取决于 MuMu、ADB 和磁盘。界面显示超过 600 毫秒的间隔次数。连续 BP 的 PNG 独立限额为 4 GiB，云同步成功后仍保留本地文件。下文的普通关键帧策略和报告包另行管理。
+
 ## Windows 首次试用 BP 教练
 
 将演示分支的试用包完整解压，核对 `build-info.json` 中的 `source_commit` 和 `SHA256SUMS.txt`，双击 `WangchuanCollector.exe`。源码启动见下方 Windows 采集章节。

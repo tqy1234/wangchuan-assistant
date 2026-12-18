@@ -27,6 +27,70 @@ def _console(text):
         print(text.encode('ascii', errors='backslashreplace').decode('ascii'))
 
 
+def _smoke_clips() -> int:
+    """Exercise the frozen recorder, exporter and publisher entirely offline."""
+    from hashlib import sha256
+    from io import BytesIO
+    from tempfile import TemporaryDirectory
+    from zipfile import ZipFile
+
+    from PIL import Image
+    from .bp_clips_gui import ClipPanel
+    from .bp_cloud import CloudSync, upload_once
+
+    if not callable(ClipPanel) or not callable(CloudSync):
+        return 1
+    image = BytesIO()
+    Image.new("RGB", (720, 405), "blue").save(image, "PNG")
+    png = image.getvalue()
+    name = f"images/{sha256(png).hexdigest()}.png"
+
+    class Device:
+        samples = 0
+
+        def screenshot(self, device):
+            self.samples += 1
+            if self.samples == 1:
+                recorder.start_clip()
+            elif self.samples == 4:
+                recorder.stop_clip()
+                recorder.stop()
+            return png
+
+    class OfflineBucket:
+        region, bucket = "ap-shanghai", "offline"
+
+        def put_if_absent(self, key, data):
+            published.append((key, data))
+
+    with TemporaryDirectory(prefix="bp-clips-") as tmp:
+        store = Store(Path(tmp) / "workbench")
+        try:
+            recorder = KeyframeRecorder(store, Device())
+            recorder.start("synthetic")
+            recorder.thread.join(10)
+            if recorder.active:
+                recorder.stop()
+                recorder.thread.join(2)
+                return 1
+            session, = recorder.clips.sessions()
+            sid = session["session_id"]
+            output = Path(tmp) / "clip.zip"
+            recorder.clips.export(sid, output)
+            with ZipFile(output) as archive:
+                manifest = archive.read("manifest.json")
+                frames = json.loads(manifest)["frames"]
+                if ([frame["sequence"] for frame in frames] != [1, 2]
+                        or len(archive.namelist()) != 2 or archive.read(name) != png):
+                    return 1
+            published = []
+            upload_once(recorder.clips.directory, OfflineBucket())
+            key = f"bp-sync/v1/manifests/{store.collector_id}/{sid}.json"
+            return 0 if published == [("bp-sync/v1/" + name, png), (key, manifest)] else 1
+        finally:
+            store.close()
+
+
 def _smoke_bp() -> int:
     """Check the packaged offline path without opening the user's queue or starting ADB."""
     import tempfile
@@ -103,6 +167,7 @@ def main(argv=None) -> int:
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--report", nargs=2, metavar=("SESSIONID", "OUTPUT"),
                        help="导出某会话的报告证据ZIP包（HTML/Markdown/JSON及图片）")
+    modes.add_argument("--smoke-clips", action="store_true", help="用合成截图离线验证 BP 录制、导出和发布")
     modes.add_argument("--smoke-bp", action="store_true", help="在临时目录验证离线复盘和 10 秒 BP 演示")
     modes.add_argument("--gui", action="store_true", help="Tkinter 界面（默认）")
     modes.add_argument("--discover", action="store_true", help="仅发现本机 MuMu")
@@ -116,6 +181,8 @@ def main(argv=None) -> int:
     replay_server = None
     research = None
     try:
+        if args.smoke_clips:
+            return _smoke_clips()
         if args.smoke_bp:
             return _smoke_bp()
         adb = MuMuAdb()

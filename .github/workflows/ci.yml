@@ -18,6 +18,9 @@ jobs:
       - run: python -I tests/catalog/test_base_database.py
       - run: python -I tests/collector/test_collector.py
       - run: python -I tests/collector/test_keyframe_recorder.py
+      - run: python -I tests/collector/test_bp_clips.py
+      - run: python -I tests/collector/test_bp_cloud.py
+      - run: python -I tools/run_collector.py --smoke-clips
       - run: python -I tests/collector/test_local_replay.py
       - run: python -I tests/collector/test_page_anchors.py
       - run: python -I tests/collector/test_live_capture.py
@@ -27,6 +30,7 @@ jobs:
       - run: python -I tests/offline/test_materialize_match_records.py
       - name: Native workbench UI interactions
         run: |
+          xvfb-run -a python -I tests/collector/test_bp_clips_gui.py
           xvfb-run -a python -I tests/collector/test_collector_gui.py
           xvfb-run -a python -I tests/collector/test_research_gui.py
           xvfb-run -a python -I tests/collector/test_trial_gui.py
@@ -61,12 +65,16 @@ jobs:
       - run: python -m pip install --break-system-packages --require-hashes -r collector/requirements.lock
       - run: python -I tests/collector/test_collector.py
       - run: python -I tests/collector/test_keyframe_recorder.py
+      - run: python -I tests/collector/test_bp_clips.py
+      - run: python -I tests/collector/test_bp_cloud.py
+      - run: python -I tools/run_collector.py --smoke-clips
       - run: python -I tests/collector/test_local_replay.py
       - run: python -I tests/collector/test_page_anchors.py
       - run: python -I tests/collector/test_live_capture.py
       - run: python -I tests/collector/test_manual_outcomes.py
       - run: python -I tests/collector/test_media_previews.py
       - run: python -I tests/environment/test_windows_launchers.py
+      - run: python -I tests/collector/test_bp_clips_gui.py
       - run: python -I tests/collector/test_collector_gui.py
       - run: python -I backend/tests/test_replay_analysis.py
       - run: python -I backend/tests/test_research_knowledge.py

@@ -23,12 +23,16 @@ jobs:
       - run: python -m pip install --break-system-packages pyinstaller==6.16.0
       - run: python -I tests/collector/test_collector.py
       - run: python -I tests/collector/test_keyframe_recorder.py
+      - run: python -I tests/collector/test_bp_clips.py
+      - run: python -I tests/collector/test_bp_cloud.py
+      - run: python -I tools/run_collector.py --smoke-clips
       - run: python -I tests/collector/test_local_replay.py
       - run: python -I tests/collector/test_page_anchors.py
       - run: python -I tests/collector/test_live_capture.py
       - run: python -I tests/collector/test_manual_outcomes.py
       - run: python -I tests/collector/test_media_previews.py
       - run: python -I tests/environment/test_windows_launchers.py
+      - run: python -I tests/collector/test_bp_clips_gui.py
       - run: python -I tests/collector/test_collector_gui.py
       - run: python -I backend/tests/test_replay_analysis.py
       - run: python -I backend/tests/test_research_knowledge.py
@@ -41,6 +45,15 @@ jobs:
       - run: python -I tests/collector/test_live_gui.py
       - run: python -I tests/collector/test_live_replay.py
       - run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name WangchuanCollector --paths backend/src --add-data "backend/src/wangchuan/data/catalog.json:wangchuan/data" tools/run_collector.py
+      - name: Verify packaged offline BP clip recording and export
+        shell: pwsh
+        run: |
+          $app = Start-Process -FilePath (Resolve-Path dist/WangchuanCollector.exe) -ArgumentList '--smoke-clips' -WorkingDirectory $env:RUNNER_TEMP -PassThru
+          if (!$app.WaitForExit(60000)) {
+            $app.Kill($true)
+            throw 'BP clip export timed out'
+          }
+          if ($app.ExitCode -ne 0) { throw "BP clip export failed with exit code $($app.ExitCode)" }
       - name: Verify packaged offline replay and ten-second BP demo
         shell: pwsh
         run: |
@@ -54,6 +67,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path collector-release | Out-Null
           Copy-Item dist/WangchuanCollector.exe collector-release/
+          Copy-Item docs/bp-sync.md 'collector-release/BP 云同步.md'
           Copy-Item README.md 'collector-release/开发说明.md'
           Copy-Item collector/quickstart.zh-CN.txt 'collector-release/开始使用.txt'
           Copy-Item collector/feedback.zh-CN.txt 'collector-release/测试反馈模板.txt'
@@ -63,6 +77,7 @@ jobs:
             source_branch = $(if ($env:GITHUB_HEAD_REF) { $env:GITHUB_HEAD_REF } else { $env:GITHUB_REF_NAME })
             build_number = $env:GITHUB_RUN_NUMBER
             build_attempt = $env:GITHUB_RUN_ATTEMPT
+            offline_bp_clip_export = $true
             offline_bp_demo = $true
             offline_timed_bp_demo = $true
             hand_seconds = 10
@@ -76,7 +91,7 @@ jobs:
               'match boundaries require review'
             )
           } | ConvertTo-Json | Set-Content -Encoding utf8 collector-release/build-info.json
-          $required = @('WangchuanCollector.exe', '开始使用.txt', '测试反馈模板.txt', 'build-info.json')
+          $required = @('WangchuanCollector.exe', '开始使用.txt', 'BP 云同步.md', '测试反馈模板.txt', 'build-info.json')
           foreach ($file in $required) { if (!(Test-Path -LiteralPath (Join-Path collector-release $file))) { throw "Missing trial package file: $file" } }
           $binary = [System.IO.File]::OpenRead((Resolve-Path collector-release/WangchuanCollector.exe))
           try { if (($binary.ReadByte() -ne 77) -or ($binary.ReadByte() -ne 90)) { throw 'Expected a Windows PE executable' } } finally { $binary.Dispose() }
