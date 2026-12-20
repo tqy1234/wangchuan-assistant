@@ -12,6 +12,7 @@ from pathlib import Path
 import os
 import tempfile
 import threading
+from datetime import datetime, timezone
 from uuid import uuid4
 import zipfile
 
@@ -59,6 +60,103 @@ class ResearchWorkspace:
     def _set(self, key, value):
         with self.jobs._transaction() as db:
             db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)', (key, _json(value)))
+
+    def _settings_with_prefix(self, prefix):
+        with self.jobs._transaction() as db:
+            rows = db.execute('SELECT key,value FROM settings WHERE key LIKE ?', (prefix + '%',)).fetchall()
+        return [(row['key'], json.loads(row['value'])) for row in rows]
+
+    def register_bp_clip(self, session_id, *, frame_count, manifest_sha256=None, collector_id=None):
+        """Put a sealed BP clip in the local analysis inbox.
+
+        This stores only the clip identity and integrity metadata. A clip is not an
+        analysed case until a reviewer explicitly binds it to an audited case.
+        """
+        if not isinstance(session_id, str) or not session_id.strip() or len(session_id) > 128:
+            raise ValueError('BP 片段编号无效')
+        if type(frame_count) is not int or frame_count < 0:
+            raise ValueError('BP 帧数无效')
+        if manifest_sha256 is not None and (
+                not isinstance(manifest_sha256, str) or len(manifest_sha256) != 64
+                or any(c not in '0123456789abcdef' for c in manifest_sha256)):
+            raise ValueError('BP 清单摘要无效')
+        if collector_id is not None and (not isinstance(collector_id, str) or len(collector_id) > 128):
+            raise ValueError('采集设备编号无效')
+        key = 'bp-analysis:' + session_id
+        prior = self._setting(key)
+        if prior and prior.get('manifest_sha256') == manifest_sha256 and prior.get('frame_count') == frame_count:
+            return deepcopy(prior)
+        entry = dict(session_id=session_id, frame_count=frame_count,
+                     manifest_sha256=manifest_sha256, collector_id=collector_id,
+                     status='needs_review', missing=['case', 'battle_version_id', 'reviewed_fields'],
+                     created_at=datetime.now(timezone.utc).isoformat())
+        self._set(key, entry)
+        return deepcopy(entry)
+
+    def list_bp_analysis_entries(self):
+        entries = [value for _, value in self._settings_with_prefix('bp-analysis:')]
+        return sorted(entries, key=lambda row: (row.get('created_at', ''), row.get('session_id', '')), reverse=True)
+
+    def _bp_entry(self, session_id):
+        entry = self._setting('bp-analysis:' + str(session_id))
+        if not entry:
+            raise ValueError('BP 片段尚未登记待分析')
+        return entry
+
+    def bind_bp_clip(self, session_id, case_id, *, expected_revision):
+        """Bind a clip only after Coach has accepted the audited case scope."""
+        from .coach import Coach
+        entry = self._bp_entry(session_id)
+        case = self.cases.get(case_id)
+        if case['revision'] != expected_revision:
+            raise ValueError('案例修订已变化，请重新核对')
+        preview = Coach(self).preview(case_id, include_history=True)
+        missing = list(preview.get('missing', []))
+        if not preview['ready'] and 'reviewed_fields' not in missing:
+            missing.append('reviewed_fields')
+        entry.update(case_id=case_id, case_revision=expected_revision,
+                     missing=[] if preview['ready'] else missing,
+                     battle_version_id=preview.get('version', {}).get('version_id'))
+        entry['status'] = 'ready' if preview['ready'] else 'needs_review'
+        if preview['ready']:
+            entry['context_sha256'] = preview['context_sha256']
+        else:
+            entry.pop('context_sha256', None)
+        self._set('bp-analysis:' + str(session_id), entry)
+        return deepcopy(entry)
+
+    def analyze_bp_clip(self, session_id, *, endpoint='', model='', api_key='', demo_case_id=None):
+        """Run the existing Coach contract for a bound clip, or a synthetic demo.
+
+        The returned trace deliberately keeps model timing and input/version
+        fingerprints separate from the offline fact summary. No image is sent.
+        """
+        from .coach import Coach
+        entry = self._bp_entry(session_id)
+        coach = Coach(self)
+        if demo_case_id is not None:
+            preview = coach.preview(demo_case_id, include_history=True)
+        else:
+            if entry.get('status') != 'ready' or not entry.get('case_id'):
+                raise ValueError('请先审核字段、版本和证据，再开始分析')
+            preview = coach.preview(entry['case_id'], include_history=True)
+            if not preview['ready'] or preview['context_sha256'] != entry.get('context_sha256'):
+                raise ValueError('案例或版本已变化，请重新绑定 BP 片段')
+        result = coach.run(preview, endpoint=endpoint, model=model, api_key=api_key)
+        candidates = list(result.get('candidates') or [])[:3]
+        citations = []
+        for candidate in candidates:
+            citations.append({key: candidate.get(key, []) for key in ('fact_ids', 'comparison_ids')})
+        trace = dict(status='complete' if result.get('model_used') else 'offline',
+                     model_used=bool(result.get('model_used')), request_version=preview.get('version', {}).get('version_id'),
+                     input_fingerprint=preview['context_sha256'], response_ms=result.get('response_ms'),
+                     candidates=candidates, citations=citations, claims=result.get('claims', []),
+                     summary=result.get('summary', ''), actual_choice=None, result=None,
+                     displayed_at=datetime.now(timezone.utc).isoformat())
+        entry.update(status=trace['status'], analysis=trace,
+                     battle_version_id=trace['request_version'], context_sha256=trace['input_fingerprint'])
+        self._set('bp-analysis:' + str(session_id), entry)
+        return deepcopy(trace | {'session_id': session_id})
 
     def _task(self, kind, parameters, work, *, cached=False):
         key = digest([kind, parameters]) if cached else uuid4().hex

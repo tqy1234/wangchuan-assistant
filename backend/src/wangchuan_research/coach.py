@@ -416,7 +416,7 @@ class Coach:
         if not any((endpoint, model, api_key)):
             return dict(summary=p['summary'], claims=[], candidates=[], cached=False, model_used=False,
                         context_sha256=p['context_sha256'], model='offline',
-                        arrived_at=datetime.now(timezone.utc).isoformat(), **metadata)
+                        response_ms=None, arrived_at=datetime.now(timezone.utc).isoformat(), **metadata)
         try:
             provider = CompatibleModelProvider(endpoint, model, api_key)
         except (ValueError, TypeError):
@@ -433,6 +433,9 @@ class Coach:
             except (ValueError, RuntimeError, OSError):
                 raise CoachError('模型请求未完成，请核对权限、超时、请求大小与返回格式。未自动重试。') from None
             result = _validated(ctx, raw) | metadata
+            budget = raw.get('request_budget', {}) if isinstance(raw, dict) else {}
+            if isinstance(budget.get('elapsed_ms'), (int, float)):
+                result['response_ms'] = budget['elapsed_ms']
             self.revalidate(p)
             if ctx['demo']:
                 self._demo_cache[key] = deepcopy(result)
