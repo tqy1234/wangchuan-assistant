@@ -1,6 +1,7 @@
 """Opt-in synchronization of sealed BP clips. No network or credentials at import."""
 from contextlib import closing
 from hashlib import sha256
+import json
 from pathlib import Path
 import re
 import sqlite3
@@ -97,14 +98,30 @@ def upload_once(directory, objects, *, collector_id=None, cancelled=lambda: Fals
 class CloudSync:
     """One worker at a time. Stop or restart at the next object boundary."""
 
-    def __init__(self, directory, *, collector_id=None):
+    def __init__(self, directory, *, collector_id=None, store=None):
+        self.store = store
         self.collector_id = collector_id
+        if self.store is not None:
+            self.collector_id = self.store.collector_id
         self.directory = Path(directory)
         self._lock = threading.Lock()
         self._thread = None
         self._event = threading.Event()
         self._event.set()
         self._status = "云同步未启用"
+
+    def enable(self):
+        """Validate current process credentials, then persist explicit consent."""
+        if self.store is None:
+            raise RuntimeError("缺少本地身份配置")
+        profile = self.store.identity()
+        if not profile.get("registered"):
+            raise RuntimeError("请先完成用户与设备登记")
+        remote = CosObjects.from_env()
+        fingerprint = sha256(f"{remote.bucket}|{remote.region}".encode("utf-8")).hexdigest()
+        self.store.set_cloud_sync(True, region=remote.region, bucket=remote.bucket,
+                                  credential_fingerprint=f"sha256:{fingerprint}")
+        return remote
 
     def status(self):
         with self._lock:
@@ -148,6 +165,21 @@ class CloudSync:
                     self._thread = None
                     self._status = "云同步已停止"
                     return
+            if self.store is not None:
+                try:
+                    profile = self.store.identity()
+                except RuntimeError:
+                    self._report(event, "本地身份配置损坏，请保留数据目录")
+                    event.wait(10)
+                    continue
+                if not profile.get("registered"):
+                    self._report(event, "等待用户与设备登记")
+                    event.wait(10)
+                    continue
+                if not self.store.cloud_sync_enabled():
+                    self._report(event, "等待明确同意云同步")
+                    event.wait(10)
+                    continue
             try:
                 remote = CosObjects.from_env()
             except ValueError:
