@@ -7,10 +7,11 @@ from tkinter import filedialog, messagebox, ttk
 
 
 class ClipPanel:
-    def __init__(self, view, recorder, job, messages):
+    def __init__(self, view, recorder, job, messages, *, on_analysis=None):
         self.view, self.recorder = view, recorder
         self.clips = recorder.clips
         self.job, self.messages = job, messages
+        self.on_analysis = on_analysis or (lambda session: None)
         card = view.section(view.clip_host, '连续 BP · 本地录制')
         view.note(card, '先开始采集，进入选人页再录制。将保存模拟器整屏原图，可能包含聊天和玩家信息。进入对决时请手动结束 BP。')
         row = ttk.Frame(card, style='Paper.TFrame')
@@ -34,6 +35,8 @@ class ClipPanel:
         actions.pack(fill='x')
         self.export_button = view.button(actions, 'clip-export', '导出 BP 采集包', primary=True)
         self.export_button.configure(command=self.export)
+        self.analysis_button = view.button(actions, 'clip-analysis', '送往分析工作台')
+        self.analysis_button.configure(command=self.open_analysis)
         self.cloud = None
         self.enabled = False
         self.closed = False
@@ -107,6 +110,13 @@ class ClipPanel:
                 self.session_box.set('')
         enabled = sessions and 'clip-export' not in jobs
         self.export_button.configure(state='normal' if enabled else 'disabled')
+        self.analysis_button.configure(state='normal' if enabled else 'disabled')
+
+    def open_analysis(self):
+        index = self.session_box.current()
+        if index < 0 or index >= len(self.sessions):
+            return
+        self.on_analysis(self.sessions[index].copy())
 
     def export(self):
         index = self.session_box.current()
