@@ -13,6 +13,20 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
+
+_IDENTITY_NAME_LIMIT = 64
+
+
+def _identity_name(value: str, label: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{label}格式无效")
+    value = value.strip()
+    if not value or len(value) > _IDENTITY_NAME_LIMIT:
+        raise ValueError(f"{label}长度无效")
+    if any(ord(char) < 32 or ord(char) == 127 or char in '/\\' for char in value):
+        raise ValueError(f"{label}不能包含路径或控制字符")
+    return value
+
 from platformdirs import user_data_path
 
 
@@ -167,6 +181,91 @@ class Store:
         with self.lock:
             path = self.directory / "config.json"
             return json.loads(path.read_text("utf-8")) if path.exists() else {}
+
+    def identity(self) -> dict:
+        """Return the non-secret local user/device profile, if registered."""
+        with self.lock:
+            path = self.directory / "identity.json"
+            if not path.exists():
+                return {"registered": False, "collector_id": self.collector_id,
+                        "device_id": self.collector_id}
+            try:
+                value = json.loads(path.read_text("utf-8"))
+            except (OSError, ValueError, TypeError):
+                raise RuntimeError("本地身份配置损坏，请保留数据目录") from None
+            if (not isinstance(value, dict) or value.get("collector_id") != self.collector_id
+                    or value.get("device_id") != self.collector_id
+                    or value.get("registered") is not True):
+                raise RuntimeError("本地身份配置与采集器不一致")
+            return value
+
+    def register_identity(self, display_name: str, device_name: str) -> dict:
+        """Persist a stable user/device identity without accepting credentials."""
+        display_name = _identity_name(display_name, "显示名")
+        device_name = _identity_name(device_name, "设备名")
+        with self.lock:
+            path = self.directory / "identity.json"
+            if path.exists():
+                current = self.identity()
+                if (current.get("display_name"), current.get("device_name")) != (display_name, device_name):
+                    raise RuntimeError("设备已登记，不能重复更改身份")
+                return current
+            value = {
+                "schema_version": 1,
+                "registered": True,
+                "user_id": str(uuid4()),
+                "collector_id": self.collector_id,
+                "device_id": self.collector_id,
+                "display_name": display_name,
+                "device_name": device_name,
+                "registered_at": utc_now(),
+            }
+            atomic_write(path, json.dumps(value, ensure_ascii=False, sort_keys=True).encode("utf-8"))
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                pass
+            return value
+
+    def cloud_sync_state(self) -> dict:
+        with self.lock:
+            rows = {row["key"]: row["value"] for row in
+                    self.db.execute("SELECT key,value FROM settings WHERE key LIKE 'cloud_%'")}
+        return {
+            "enabled": rows.get("cloud_enabled") == "1",
+            "paused": rows.get("cloud_paused") == "1",
+            "region": rows.get("cloud_region", ""),
+            "bucket": rows.get("cloud_bucket", ""),
+            "credential_fingerprint": rows.get("cloud_credential_fingerprint", ""),
+        }
+
+    def cloud_sync_enabled(self) -> bool:
+        state = self.cloud_sync_state()
+        return state["enabled"] and not state["paused"]
+
+    def set_cloud_sync(self, enabled: bool, *, paused: bool = False, region: str = "",
+                       bucket: str = "", credential_fingerprint: str = ""):
+        """Persist consent and safe COS metadata. Secrets never enter this table."""
+        if not isinstance(enabled, bool) or not isinstance(paused, bool):
+            raise ValueError("云同步开关无效")
+        for value in (region, bucket, credential_fingerprint):
+            if not isinstance(value, str) or any(ord(char) < 32 for char in value) or len(value) > 256:
+                raise ValueError("云同步配置无效")
+        with self.lock, self.db:
+            values = {
+                "cloud_enabled": "1" if enabled else "0",
+                "cloud_paused": "1" if paused else "0",
+                "cloud_region": region,
+                "cloud_bucket": bucket,
+                "cloud_credential_fingerprint": credential_fingerprint,
+            }
+            for key, value in values.items():
+                self.db.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (key, value))
+
+    def set_cloud_paused(self, paused: bool):
+        state = self.cloud_sync_state()
+        self.set_cloud_sync(state["enabled"], paused=paused, region=state["region"],
+                            bucket=state["bucket"], credential_fingerprint=state["credential_fingerprint"])
 
     def save_config(self, server: str, token: str):
         with self.lock:
