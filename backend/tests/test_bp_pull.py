@@ -267,3 +267,54 @@ def test_role_receipt_reaches_research_queue(client, tmp_path, png):
         assert clip['role_id'] == owner
     finally:
         research.close()
+
+
+def test_keyframe_queue_and_offline_reimport_use_recorded_role(client, tmp_path, png):
+    from wangchuan_collector.store import Store
+
+    store = Store(tmp_path / 'queue')
+    receiver = client.app.state.collector_receiver
+    try:
+        first = store.register_role('甲')
+        second = store.register_role('乙')
+        store.select_role(first['role_id'])
+        sid = store.start_session('2026-12-21T01:00:00Z')
+        store.save_frame(sid, png, '2026-12-21T01:00:01Z', 1000)
+        store.end_session(sid, '2026-12-21T01:00:02Z')
+        store.select_role(second['role_id'])
+        metadata, path = store.pending_frame()
+        assert metadata['role_id'] == first['role_id']
+        code = receiver.create_pairing()['code']
+        token = receiver.pair(code, store.collector_id, 'synthetic')['token']
+        store.ack_frame(metadata, receiver.receive(token, metadata, path.read_bytes()))
+        finish = store.pending_finish()
+        assert finish['role_id'] == first['role_id']
+        store.ack_finish(finish, receiver.finish(token, finish))
+        bundle = tmp_path / 'offline.zip'
+        store.export(sid, bundle)
+        assert receiver.import_bundle(bundle)['role_id'] == first['role_id']
+        [session] = client.get('/api/capture/sessions').json()['items']
+        assert session['role_id'] == first['role_id']
+    finally:
+        store.close()
+
+
+def test_receipt_can_restore_missing_role_queue_after_restart_without_redownload(client, tmp_path, png):
+    from wangchuan_research.workspace import ResearchWorkspace
+
+    bucket = Bucket()
+    key = bucket.publish(png)
+    owner = str(uuid4())
+    bucket.objects[key] = json.dumps({**json.loads(bucket.objects[key]), 'role_id': owner}).encode()
+    receiver = client.app.state.collector_receiver
+    cache = tmp_path / 'cache'
+    assert pull_once(cache, bucket, receiver)['imported'] == 1
+    bucket.downloads.clear()
+    research = ResearchWorkspace(tmp_path / 'research')
+    try:
+        assert pull_once(cache, bucket, receiver, research)['skipped'] == 1
+        assert not bucket.downloads
+        [entry] = research.list_bp_analysis_entries()
+        assert entry['role_id'] == owner
+    finally:
+        research.close()

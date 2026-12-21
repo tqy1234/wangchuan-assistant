@@ -62,7 +62,18 @@ class PairRequest(ProtocolModel):
         return value.strip()
 
 
-class FrameMetadata(ProtocolModel):
+class SessionProtocol(ProtocolModel):
+    role_id: str | None = None
+
+    @field_validator('role_id')
+    @classmethod
+    def opaque_role(cls, value):
+        if value is None or str(UUID(value)) != value or UUID(value).version != 4:
+            raise ValueError('role_id must be a random UUID')
+        return value
+
+
+class FrameMetadata(SessionProtocol):
     kind: Literal['wangchuan-capture-frame']
     schema_version: Literal[1]
     collector_id: str
@@ -87,23 +98,14 @@ class FrameMetadata(ProtocolModel):
         return self
 
 
-class FinishRequest(ProtocolModel):
+class FinishRequest(SessionProtocol):
     collector_id: str
     session_id: str
     expected_frames: Counter
     ended_at: str
 
 
-class BundleManifest(ProtocolModel):
-    role_id: str | None = None
-
-    @field_validator('role_id')
-    @classmethod
-    def opaque_role(cls, value):
-        if value is None or str(UUID(value)) != value or UUID(value).version != 4:
-            raise ValueError('role_id must be a random UUID')
-        return value
-
+class BundleManifest(SessionProtocol):
     kind: Literal['wangchuan-capture-bundle']
     schema_version: Literal[1]
     collector_id: str
@@ -125,6 +127,7 @@ class BundleManifest(ProtocolModel):
             raise ValueError('end precedes start')
         for frame in self.frames:
             if (frame.collector_id != self.collector_id or frame.session_id != self.session_id
+                    or (frame.role_id is not None and frame.role_id != self.role_id)
                     or frame.session_started_at != self.session_started_at
                     or datetime.fromisoformat(frame.captured_at) > datetime.fromisoformat(self.session_ended_at)):
                 raise ValueError('frame does not belong to bundle session')

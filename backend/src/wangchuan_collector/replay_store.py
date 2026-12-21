@@ -109,6 +109,10 @@ class ReplayStore:
             report = project_session(session, frames)
             if session.get('collector_id'):
                 report['collector_id'] = session['collector_id']
+            if session.get('role_id'):
+                report['role_id'] = session['role_id']
+                for record in report['records']:
+                    record['role_id'] = session['role_id']
             sources = {r['record_key']: source_fingerprint(r) for r in report['records']}
             # Invalidate once, including candidates that disappear; an ABA regroup never revives input.
             for row in self.db.execute('SELECT DISTINCT record_key FROM human_result_events WHERE session_id=?',

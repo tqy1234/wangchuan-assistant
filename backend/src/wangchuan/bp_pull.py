@@ -53,9 +53,23 @@ def _pull(cache, objects, receiver, key, analysis_workspace=None):
         raise ValueError('清单路径无效')
     identity = f'{objects.region}/{objects.bucket}/{key}'.encode()
     receipt = cache / 'receipts' / hashlib.sha256(identity).hexdigest()
-    if (not receipt.is_symlink() and receipt.is_file() and receipt.stat().st_size == len(identity)
-            and receipt.read_bytes() == identity):
-        return 'skipped'
+    if not receipt.is_symlink() and receipt.is_file() and receipt.stat().st_size <= 2048:
+        previous = receipt.read_bytes()
+        if previous == identity:  # Legacy receipts did not include a queue record.
+            return 'skipped'
+        try:
+            saved = json.loads(previous)
+        except (ValueError, RecursionError):
+            saved = None
+        if (isinstance(saved, dict) and saved.get('source') == identity.decode()
+                and saved.get('session_id') == session and saved.get('collector_id') == collector):
+            if not saved.get('queued') and analysis_workspace is not None:
+                analysis_workspace.register_bp_clip(
+                    session, frame_count=saved['frame_count'], collector_id=collector,
+                    role_id=saved['role_id'], manifest_sha256=saved['manifest_sha256'])
+                saved['queued'] = True
+                _publish(receipt, json.dumps(saved).encode())
+            return 'skipped'
     raw = objects.get(key, MAX_MANIFEST_BYTES)
     if len(raw) > MAX_MANIFEST_BYTES:
         raise ValueError('清单过大')
@@ -79,14 +93,12 @@ def _pull(cache, objects, receiver, key, analysis_workspace=None):
                 or any(type(ack.get(field)) is not int or ack[field] != manifest.expected_frames
                        for field in ('expected_frames', 'imported_frames'))):
             raise ValueError('未收到导入确认')
+    entry = dict(session_id=session, frame_count=manifest.expected_frames,
+                 manifest_sha256=hashlib.sha256(raw).hexdigest(),
+                 collector_id=collector, role_id=manifest.role_id)
     if analysis_workspace is not None:
-        analysis_workspace.register_bp_clip(
-            session,
-            frame_count=manifest.expected_frames,
-            manifest_sha256=hashlib.sha256(raw).hexdigest(),
-            collector_id=collector, role_id=manifest.role_id,
-        )
-    _publish(receipt, identity)
+        analysis_workspace.register_bp_clip(**entry)
+    _publish(receipt, json.dumps(dict(entry, source=identity.decode(), queued=analysis_workspace is not None)).encode())
     return 'imported'
 
 

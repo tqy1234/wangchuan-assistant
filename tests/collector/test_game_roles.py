@@ -142,3 +142,26 @@ class GameRoles(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.claim_records([sid, new], role['role_id'])
         self.assertIsNone(self.store.sessions()[-1]['role_id'])
+
+    def test_replay_refreshes_when_legacy_role_is_corrected(self):
+        from wangchuan_collector.local_replay import LocalReplay
+        from wangchuan_collector.replay_store import ReplayStore
+
+        reports = ReplayStore(self.path / 'reports.sqlite3')
+        self.addCleanup(reports.close)
+        replay = LocalReplay(self.store, reports, self.path)
+        sid = self.store.start_session(NOW)
+        self.store.save_frame(sid, b'frame', NOW, 0, page_hint='bp')
+        self.store.end_session(sid, NOW)
+        replay.rebuild()
+        old = replay.report(sid)
+        role = self.store.register_role('甲')
+        self.store.claim_records([sid], role['role_id'])
+        replay.rebuild()
+        claimed = replay.report(sid)
+        self.assertEqual(claimed['role_id'], role['role_id'])
+        self.assertEqual(claimed['records'][0]['role_id'], role['role_id'])
+        self.assertNotEqual(old['content_sha256'], claimed['content_sha256'])
+        self.store.claim_records([sid], None)
+        replay.rebuild()
+        self.assertIsNone(replay.report(sid).get('role_id'))

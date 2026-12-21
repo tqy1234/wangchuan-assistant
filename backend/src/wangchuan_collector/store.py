@@ -584,7 +584,7 @@ class Store:
         self.db.execute("""INSERT INTO frames(frame_id,session_id,sequence,captured_at,
             elapsed_ms,path,sha256,page_hint) VALUES (?,?,?,?,?,?,?,?)""",
             (frame_id, session_id, sequence, captured_at, elapsed_ms, relative, digest, page_hint))
-        return self._metadata(self.db.execute("SELECT f.*,s.started_at FROM frames f JOIN sessions s "
+        return self._metadata(self.db.execute("SELECT f.*,s.started_at,s.role_id FROM frames f JOIN sessions s "
                                              "ON s.id=f.session_id WHERE frame_id=?", (frame_id,)).fetchone())
 
     def _promote(self, session_id: str) -> dict | None:
@@ -693,18 +693,20 @@ class Store:
     def _metadata(self, row) -> dict:
         return {"kind": "wangchuan-capture-frame", "schema_version": 1,
                 "collector_id": self.collector_id, "session_id": row["session_id"],
+                **({"role_id": row["role_id"]} if row["role_id"] else {}),
                 "frame_id": row["frame_id"], "sequence": row["sequence"],
                 "session_started_at": row["started_at"], "captured_at": row["captured_at"],
                 "elapsed_ms": row["elapsed_ms"], "image_sha256": row["sha256"], "page_hint": row["page_hint"]}
 
     def pending_frame(self):
         with self.lock:
-            row = self.db.execute("SELECT f.*,s.started_at FROM frames f JOIN sessions s "
+            row = self.db.execute("SELECT f.*,s.started_at,s.role_id FROM frames f JOIN sessions s "
                                   "ON s.id=f.session_id WHERE acked=0 ORDER BY s.rowid,f.sequence LIMIT 1").fetchone()
             return (self._metadata(row), self.directory / row["path"]) if row else None
 
     def ack_frame(self, metadata: dict, ack: dict):
         if (not isinstance(ack, dict) or ack.get("stored") is not True
+                or ack.get("role_id") != metadata.get("role_id")
                 or ack.get("frame_id") != metadata["frame_id"]
                 or ack.get("image_sha256") != metadata["image_sha256"]):
             raise ValueError("接收端帧确认不匹配")
@@ -718,10 +720,12 @@ class Store:
                 FROM sessions s WHERE state='stopped' AND finish_acked=0 AND NOT EXISTS
                 (SELECT 1 FROM frames WHERE session_id=s.id AND acked=0) ORDER BY s.rowid LIMIT 1""").fetchone()
             return {"collector_id": self.collector_id, "session_id": row["id"],
+                    **({"role_id": row["role_id"]} if row["role_id"] else {}),
                     "expected_frames": row["n"], "ended_at": row["ended_at"]} if row else None
 
     def ack_finish(self, request: dict, ack: dict):
         if (not isinstance(ack, dict) or ack.get("stored") is not True
+                or ack.get("role_id") != request.get("role_id")
                 or ack.get("session_id") != request["session_id"]):
             raise ValueError("接收端会话确认不匹配")
         with self.lock, self.db:
@@ -746,12 +750,13 @@ class Store:
             session = self.db.execute("SELECT * FROM sessions WHERE id=?", (session_id,)).fetchone()
             if not session or session["state"] not in ("stopped", "interrupted"):
                 raise ValueError("只能导出已停止或中断的会话")
-            rows = self.db.execute("SELECT f.*,s.started_at FROM frames f JOIN sessions s ON s.id=f.session_id "
+            rows = self.db.execute("SELECT f.*,s.started_at,s.role_id FROM frames f JOIN sessions s ON s.id=f.session_id "
                                    "WHERE session_id=? ORDER BY sequence", (session_id,)).fetchall()
             if any(row["released"] for row in rows):
                 raise ValueError("部分截图已由 Mac 确认并清理，本机无法再导出完整离线包")
             manifest = {"kind": "wangchuan-capture-bundle", "schema_version": 1,
                         "collector_id": self.collector_id, "session_id": session_id,
+                        **({"role_id": session["role_id"]} if session["role_id"] else {}),
                         "session_started_at": session["started_at"], "session_ended_at": session["ended_at"],
                         "frames": [self._metadata(row) for row in rows], "expected_frames": len(rows)}
             # The PNGs are read after the lock is released, so capture is never blocked by a

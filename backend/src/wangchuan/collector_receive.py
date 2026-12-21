@@ -219,7 +219,7 @@ class CollectorReceiver:
         self._authorize(token)
         metadata = _validate(FrameMetadata, metadata)
         self._authorize(token, metadata.collector_id)
-        return self._receive(metadata, raw, token=token)
+        return self._receive(metadata, raw, token=token, role_id=metadata.role_id)
 
     def _ensure_session(self, session, collector_id, remote_id, started_at, role_id=None):
         local_id = _local_id('session', collector_id, remote_id)
@@ -270,7 +270,8 @@ class CollectorReceiver:
             relative = self._store_png(raw, digest)
         except OSError as exc:
             raise WorkflowProblem('证据文件未完成耐久写入，请检查磁盘并重试', 507) from exc
-        metadata_json = _json(metadata.model_dump())
+        # Ownership is checked on the session. Keep v1 frame retry bytes stable.
+        metadata_json = _json(metadata.model_dump(exclude={'role_id'}))
         sid = _local_id('session', metadata.collector_id, metadata.session_id)
         fid = _local_id('frame', sid, metadata.frame_id)
         with self.db.write() as session:
@@ -284,7 +285,8 @@ class CollectorReceiver:
             if existing:
                 if len(existing) != 1 or existing[0].metadata_json != metadata_json:
                     raise WorkflowProblem('帧 UUID 或来源序号与已有数据冲突', 409)
-                return {'stored': True, 'frame_id': metadata.frame_id, 'image_sha256': digest}
+                return {'stored': True, 'frame_id': metadata.frame_id, 'image_sha256': digest,
+                        **({'role_id': role_id} if role_id else {})}
             if row.status != 'receiving':
                 raise WorkflowProblem('会话已接收完成，不能追加帧', 409)
             evidence = session.scalar(select(Evidence).where(Evidence.sha256 == digest))
@@ -332,13 +334,14 @@ class CollectorReceiver:
             data['last_observed_at'] = max(data['last_observed_at'] or metadata.captured_at, metadata.captured_at)
             data['last_saved_at'] = data['last_observed_at']
             row.data_json = _json(data)
-        return {'stored': True, 'frame_id': metadata.frame_id, 'image_sha256': digest}
+        return {'stored': True, 'frame_id': metadata.frame_id, 'image_sha256': digest,
+                        **({'role_id': role_id} if role_id else {})}
 
     def finish(self, token, body) -> dict:
         self._authorize(token)
         body = _validate(FinishRequest, body)
         self._authorize(token, body.collector_id)
-        return self._finish(body, token=token)
+        return self._finish(body, token=token, role_id=body.role_id)
 
     @staticmethod
     def _group_plan(frames):
@@ -417,7 +420,7 @@ class CollectorReceiver:
             if row.status == 'received':
                 if mapping.expected_frames != body.expected_frames or mapping.finish_ended_at != body.ended_at:
                     raise WorkflowProblem('会话结束信息冲突', 409)
-                return {'stored': True, 'session_id': body.session_id}
+                return {'stored': True, 'session_id': body.session_id, **({'role_id': role_id} if role_id else {})}
             existing_groups = {group.id: group for group in session.scalars(select(CaptureGroup).where(
                 CaptureGroup.session_id == sid))}
             for gid, position, group_json in group_values:
@@ -433,7 +436,7 @@ class CollectorReceiver:
             data.update(message='远端截图接收完成，已按来源序号整理；候选对局与人物待核对。', error=None)
             row.data_json = _json(data)
             mapping.expected_frames, mapping.finish_ended_at = body.expected_frames, body.ended_at
-        return {'stored': True, 'session_id': body.session_id}
+        return {'stored': True, 'session_id': body.session_id, **({'role_id': role_id} if role_id else {})}
 
     @staticmethod
     def _zip_preflight(path):
