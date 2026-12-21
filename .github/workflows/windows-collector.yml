@@ -25,6 +25,7 @@ jobs:
       - run: python -I tests/collector/test_keyframe_recorder.py
       - run: python -I tests/collector/test_bp_clips.py
       - run: python -I tests/collector/test_bp_cloud.py
+      - run: python -I tests/collector/test_game_roles.py
       - run: python -I tools/run_collector.py --smoke-clips
       - run: python -I tests/collector/test_local_replay.py
       - run: python -I tests/collector/test_page_anchors.py

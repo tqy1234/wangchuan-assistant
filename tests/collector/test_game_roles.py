@@ -165,3 +165,7 @@ class GameRoles(unittest.TestCase):
         self.store.claim_records([sid], None)
         replay.rebuild()
         self.assertIsNone(replay.report(sid).get('role_id'))
+
+
+if __name__ == '__main__':
+    unittest.main()
