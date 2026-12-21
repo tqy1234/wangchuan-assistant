@@ -198,6 +198,17 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
     if not keyframes:
         view.retention_box.configure(command=retention)
 
+    if hasattr(research, 'attach_collector'):
+        research.attach_collector(store)
+
+    def claim_changed(session_id):
+        if trial and trial.pending_clip and trial.pending_clip['session_id'] == session_id:
+            trial.invalidate()
+            trial.pending_clip = None
+            trial.clip_status.set('片段归属已变化，请重新选择片段。')
+        if research is not None:
+            research.refresh_bp_claim(session_id)
+
     def send_clip_to_analysis(session):
         if research is None:
             messages.put(('notice', '分析工作台未启用，请在 Mac 端导入后再分析。'))
@@ -225,7 +236,7 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
         messages.put(('notice', f"BP 片段已进入分析待办，当前状态为 {entry['status']}。请先审核版本和字段。"))
 
     clips = (ClipPanel(view, recorder, job, messages, store=store,
-                       on_analysis=send_clip_to_analysis)
+                       on_analysis=send_clip_to_analysis, on_claim=claim_changed)
              if hasattr(recorder, 'clips') else None)
     def role_changed(new):
         if trial:

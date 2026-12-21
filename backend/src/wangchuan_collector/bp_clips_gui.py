@@ -9,11 +9,12 @@ from .role_gui import claim_record, role_label
 
 
 class ClipPanel:
-    def __init__(self, view, recorder, job, messages, *, store=None, on_analysis=None):
+    def __init__(self, view, recorder, job, messages, *, store=None, on_analysis=None, on_claim=None):
         self.view, self.recorder = view, recorder
         self.clips = recorder.clips
         self.job, self.messages = job, messages
         self.store = store
+        self.on_claim = on_claim
         self.on_analysis = on_analysis or (lambda session: None)
         card = view.section(view.clip_host, '连续 BP · 本地录制')
         view.note(card, '先开始采集，进入选人页再录制。将保存模拟器整屏原图，可能包含聊天和玩家信息。进入对决时请手动结束 BP。')
@@ -230,7 +231,8 @@ class ClipPanel:
         index = self.session_box.current()
         if self.store and not self.recorder.active and 0 <= index < len(self.sessions):
             session = self.sessions[index]
-            claim_record(self.view, self.store, session, '连续 BP', self.owner(session))
+            if claim_record(self.view, self.store, session, '连续 BP', self.owner(session)) and self.on_claim:
+                self.on_claim(session['session_id'])
             self.update_history({})
 
     def open_analysis(self):

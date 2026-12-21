@@ -136,3 +136,4 @@ def claim_record(view, store, record, source, owner):
     else:
         view.notice.set(f'{source} {sid[:8]} 已撤回认领。' if undo else
                         f'{source} {sid[:8]} 已由 {role} 认领。')
+        return True

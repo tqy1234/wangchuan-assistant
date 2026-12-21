@@ -60,8 +60,46 @@ def test_binding_checks_source_role_evidence_and_history_consent(ws):
     assert ws.bind_bp_clip('clip', ids['main'], expected_revision=1)['status'] == 'ready'
     with pytest.raises(ValueError):
         ws.analyze_bp_clip('clip', include_history=True)
-    trace = ws.analyze_bp_clip('clip')
+    preview = Coach(ws).preview(ids['main'])
+    for changed in (dict(request=dict(case_id=ids['other'])), dict(context=dict(revision=2)),
+                    dict(context_sha256='9' * 64)):
+        with pytest.raises(ValueError, match='预览'):
+            ws.analyze_bp_clip('clip', expected_preview=preview | changed)
+    trace = ws.analyze_bp_clip('clip', expected_preview=preview)
     assert trace['input_fingerprint'] == Coach(ws).preview(ids['main'])['context_sha256']
+
+
+def test_revoke_invalidates_old_analysis_and_allows_reassignment(ws, tmp_path):
+    from wangchuan_collector.store import Store
+    from wangchuan_collector.bp_clips import BPClips
+    when = '2026-12-21T01:00:00Z'
+    store = Store(tmp_path / 'collector')
+    try:
+        clips = BPClips(store, lambda: 1, lambda: when, 10000)
+        sid = clips.start()
+        clips.append(sid, b'frame', when, 1)
+        clips.stop()
+        a, b = [store.register_role(name)['role_id'] for name in ('甲', '乙')]
+        store.claim_records([sid], a)
+        ws.attach_collector(store)
+        ids = load(ws, record('main', a, when, device=store.collector_id))
+        VersionBook(ws.directory).confirm('国服', 'target', when, 'test')
+        Coach(ws).confirm_case(ids['main'], expected_revision=1)
+        evidence = dict(collector_id=store.collector_id, frame_count=1, frames=[frame(when)])
+        ws.register_bp_clip(sid, role_id=a, **evidence)
+        ws.bind_bp_clip(sid, ids['main'], expected_revision=1)
+        ws.analyze_bp_clip(sid)
+        store.claim_records([sid], None)
+        entry, = ws.list_bp_analysis_entries()
+        assert entry['role_id'] is None and 'bindings' not in entry and 'analysis' not in entry
+        with pytest.raises(ValueError):
+            ws.bind_bp_clip(sid, ids['main'], expected_revision=1)
+        store.claim_records([sid], b)
+        assert ws.register_bp_clip(sid, role_id=b, **evidence)['role_id'] == b
+        with pytest.raises(ValueError):
+            ws.register_bp_clip(sid, role_id=a, **evidence)
+    finally:
+        store.close()
 
 
 def test_only_reviewed_same_role_device_variant_and_version_are_history(ws):
@@ -116,6 +154,12 @@ def test_week_is_shanghai_half_open_and_keeps_unlinked_clips_separate(ws):
     report = ws.weekly_report('2026-12-21', 'A')
     assert report['counts']['linked'] == 1
     assert report['counts']['eligible'] == 1
+    ws.register_bp_clip('second', collector_id='d', role_id='A', received=True,
+                        frame_count=1, frames=[frame(monday)])
+    ws.bind_bp_clip('second', ids['mon'], expected_revision=2)
+    counts = ws.weekly_report('2026-12-21', 'A')['counts']
+    assert counts['received'] == 2
+    assert counts['published_matches'] == counts['received_matches'] == 1
 
 
 def test_local_claim_and_revoke_are_visible_without_rebuilding_or_importing(ws, tmp_path):

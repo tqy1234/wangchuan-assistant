@@ -89,6 +89,12 @@ class GameRoles(unittest.TestCase):
             sync = CloudSync(clips.directory, store=self.store)
             sync.enable()
             good = record()
+            with patch('wangchuan_collector.bp_cloud.CosObjects.from_env', side_effect=ValueError):
+                record()
+            old_secret = remote._secret
+            remote._secret = 'wrong'
+            record()
+            remote._secret = old_secret
             self.store.select_role(b['role_id'])
             record()
             self.store.close()

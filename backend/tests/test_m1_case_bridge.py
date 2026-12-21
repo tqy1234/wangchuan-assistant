@@ -55,6 +55,17 @@ class BridgeTest(unittest.TestCase):
         current = self.workspace.cases.get(self.case)
         return self.workspace.review_case(self.case,expected_revision=current['revision'],changes=changes,reviewer='test')
 
+    def test_legacy_report_preserves_pre_role_record_shape_and_device(self):
+        raw = self.workspace.cases.get(self.case)['raw_record']
+        self.assertNotIn('collector_id', raw)
+        self.assertNotIn('role_id', raw)
+        report = deepcopy(self.report)
+        report.update(collector_id='local-device', revision=2)
+        self.import_report(report)
+        self.assertEqual(self.import_report(report)['unchanged'], 1)
+        pending, = self.workspace.weekly_report('2026-12-21', None, collector_id='local-device')['undated']
+        self.assertEqual(pending['collector_id'], 'local-device')
+
     def test_versioned_vision_review_and_analysis(self):
         ws = self.workspace
         before = ws.case_detail(self.case)

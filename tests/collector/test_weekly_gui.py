@@ -29,3 +29,7 @@ class WeeklyWindowTest(unittest.TestCase):
             finally:
                 ws.close()
                 store.close()
+
+
+if __name__ == '__main__':
+    unittest.main()

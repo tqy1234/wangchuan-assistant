@@ -97,6 +97,8 @@ def weekly_report(workspace, start_date, role_id, *, store=None, collector_id=No
         servers = {r['role_id']: r['server'] for r in store.list_roles()}
     for case in workspace.cases.list_cases():
         raw = workspace.cases.get(case['case_id'])['raw_record']
+        if not raw.get('collector_id'):
+            raw = dict(raw, collector_id=(raw.get('inputs') or {}).get('collector_id'))
         key = (raw.get('collector_id'), raw.get('session_id'), raw.get('record_key') or raw['match_id'])
         if key in rows:
             local = rows[key][0]
@@ -155,6 +157,9 @@ def weekly_report(workspace, start_date, role_id, *, store=None, collector_id=No
         if not item['linked_cases']:
             pending.append('片段未关联')
         segments.append(item)
+    def linked_count(status):
+        return len({cid for clip in segments if clip[status] for cid in clip['linked_cases']})
+
     groups = Counter((m['collector_id'], m['server'], m['mode'], m['version']) for m in matches)
     return dict(start=week[0].isoformat(), end_exclusive=week[1].isoformat(), role_id=role_id,
                 as_of=datetime.now(SHANGHAI).isoformat(), matches=matches, clips=segments,
@@ -164,6 +169,8 @@ def weekly_report(workspace, start_date, role_id, *, store=None, collector_id=No
                 counts=dict(recorded=len(matches), clips=len(segments),
                             published=sum(c['published'] for c in segments),
                             received=sum(c['received'] for c in segments),
+                            published_matches=linked_count('published'),
+                            received_matches=linked_count('received'),
                             linked=sum(bool(m['linked_clips']) for m in matches),
                             eligible=sum(not m['pending'] for m in matches)))
 
@@ -180,6 +187,7 @@ def summary(report):
     c = report['counts']
     lines = [f"北京时间 {report['start'][:10]} 起 7 天　整理于 {report['as_of'][:19]}",
              f"候选局 {c['recorded']}　已关联 {c['linked']}　可推理 {c['eligible']}",
+             f"已关联局中有发布凭据 {c['published_matches']}　Mac 已收 {c['received_matches']}",
              f"连续片段 {c['clips']}　有发布凭据 {c['published']}　Mac 已收 {c['received']}",
              '仅列本机可见凭据，未见回执时仍需核对。时间相近仅提示候选。']
     lines.extend(report['source_issues'])

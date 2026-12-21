@@ -42,6 +42,8 @@ jobs:
       - run: python -I backend/tests/test_m1_case_bridge.py
       - run: python -I tests/collector/test_research_gui.py
       - run: python -I tests/collector/test_trial_gui.py
+      - run: python -I tests/collector/test_weekly_gui.py
+      - run: python -I tests/collector/test_six_practice_gui.py
       - run: python -I tests/collector/test_live_vision.py
       - run: python -I tests/collector/test_live_gui.py
       - run: python -I tests/collector/test_live_replay.py

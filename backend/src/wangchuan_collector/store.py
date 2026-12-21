@@ -372,7 +372,8 @@ class Store:
             with self.db:
                 target = None
                 if role_id and self._role(role_id)["cloud_enabled"] and self.cloud_sync_enabled():
-                    target = self.cloud_sync_state()["credential_fingerprint"]
+                    from .bp_cloud import verified_target
+                    target = verified_target(self.cloud_sync_state())
                 self.db.execute("INSERT INTO bp_snapshots VALUES (?,?,?)", (session_id, role_id, target))
             self._active_clips.add(session_id)
 
@@ -415,6 +416,12 @@ class Store:
                     raise ValueError("采集时已有角色，不能重新认领")
                 self.db.execute("INSERT INTO role_claims(session_id,role_id,changed_at) VALUES (?,?,?)",
                                 (sid, role_id, utc_now()))
+
+    def latest_claim(self, session_id):
+        with self.lock:
+            row = self.db.execute("""SELECT revision,role_id FROM role_claims
+                WHERE session_id=? ORDER BY revision DESC LIMIT 1""", (session_id,)).fetchone()
+            return dict(row) if row else None
 
     def with_claims(self, records):
         with self.lock:

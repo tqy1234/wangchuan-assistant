@@ -390,12 +390,20 @@ class TrialPanel:
                 bound = self.workspace.bind_bp_clip(
                     self.pending_clip['session_id'], case['case_id'], expected_revision=case['revision'],
                     include_history=bool(preview['request']['include_history']))
+                if (bound['status'] != 'ready' or bound['case_id'] != preview['request']['case_id']
+                        or bound['case_revision'] != preview['context']['revision']
+                        or bound['context_sha256'] != preview['context_sha256']):
+                    preview['ready'] = False
                 self.clip_status.set(
                     '片段已绑定当前审核案例，可离线查看或发送模型。'
-                    if bound['status'] == 'ready'
+                    if preview['ready']
                     else '片段已登记，但还缺少版本或字段审核。')
             except (ValueError, KeyError):
-                self.clip_status.set('片段尚未绑定，请先完成版本和字段审核。')
+                preview['ready'] = False
+                self.clip_status.set('片段尚未绑定，请核对角色、来源、共同画面和审核状态。')
+            if not preview['ready']:
+                self.status.set('片段未通过核对，已禁止发送。')
+                self.send.configure(state='disabled')
         if preview['ready'] and self.online_ticket is None:
             self.send.configure(state='normal')
 
@@ -417,7 +425,7 @@ class TrialPanel:
         def run():
             if clip:
                 result = self.workspace.analyze_bp_clip(
-                    clip['session_id'], endpoint=endpoint, model=model, api_key=key,
+                    clip['session_id'], endpoint=endpoint, model=model, api_key=key, expected_preview=preview,
                     include_history=bool(preview['request']['include_history']))
                 result.setdefault('cached', False)
             else:

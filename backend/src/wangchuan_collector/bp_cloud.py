@@ -34,6 +34,16 @@ def _matches(state, remote):
         remote.region, remote.bucket, _fingerprint(remote))
 
 
+def verified_target(state):
+    """Only a matching current process configuration can authorize a new clip."""
+    try:
+        if _matches(state, CosObjects.from_env()):
+            return state["credential_fingerprint"]
+    except (ValueError, AttributeError, OSError):
+        pass
+    return None
+
+
 def upload_once(directory, objects, *, collector_id=None, store=None, cancelled=lambda: False):
     """Publish immutable manifests last. One durable receipt per verified object."""
     root = Path(directory)
@@ -153,10 +163,7 @@ class CloudSync:
         return remote
 
     def credentials_match(self):
-        try:
-            return self.store is not None and _matches(self.store.cloud_sync_state(), CosObjects.from_env())
-        except (ValueError, AttributeError, OSError):
-            return False
+        return self.store is not None and bool(verified_target(self.store.cloud_sync_state()))
 
     def status(self):
         with self._lock:

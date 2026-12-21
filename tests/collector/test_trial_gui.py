@@ -212,6 +212,38 @@ class TrialTests(unittest.TestCase):
         self.assertIn('已确认 1/5', p.summary.get('1.0', 'end'))
         self.assertFalse(p.preview['request']['include_history'])
 
+    def test_unrelated_case_cannot_send_previously_bound_clip(self):
+        p = self.panel
+        when = '2025-10-01T11:00:00+08:00'
+        def checked(value):
+            return dict(status='confirmed', value=value)
+        fields = dict(mode=checked('target'), result=checked('win'))
+        for side, names in [('left', ['李白', '杜甫', '武则天', '勾践', '王昭君']),
+                            ('right', ['苏轼', '李清照', '嬴政', '韩非', '项羽'])]:
+            fields['lineup_' + side] = checked([dict(name=n, status='manual') for n in names])
+            fields['pick_' + side] = checked([dict(name=n, pick_no=i, order_status='confirmed')
+                                              for i, n in enumerate(names, 1)])
+            fields['ban_' + side] = checked([])
+        rows = [dict(batch_id='trial', match_id=key, revision=1, collector_id='d', role_id='r',
+                     fields=fields, draft_mode='five_of_five', our_screen_side='left',
+                     source_frames=[dict(sha256=key * 64)],
+                     observed_interval=dict(first_captured_at=when, last_captured_at=when))
+                for key in ('a', 'b')]
+        self.workspace.cases.import_records(dict(kind='match-records', schema_version=1,
+            batch_id='trial', revision=1, records=rows), 'a' * 64)
+        p.versions.book.confirm('国服', 'target', '2025-09-30T00:00:00+08:00', '虚构例')
+        p.switch_role(dict(role_id='r', server='国服'), collector_id='d')
+        for case in self.workspace.role_cases():
+            p.coach.confirm_case(case['case_id'], expected_revision=1)
+        p.open_clip(self.workspace.register_bp_clip('clip', frame_count=1, collector_id='d',
+                    role_id='r', frames=[dict(image_sha256='a' * 64)]))
+        self.wait(lambda: p.cases and p.preview)
+        for key in ('a', 'b'):
+            p.case.current(next(i for i, c in enumerate(p.cases) if c['match_id'] == key))
+            p.refresh.invoke()
+            self.wait(lambda: p.preview)
+            self.assertEqual(p.send.instate(['disabled']), key == 'b')
+
     def test_changed_version_invalidates_display_and_unused_key(self):
         p = self.panel
         p.tabs.select(1)

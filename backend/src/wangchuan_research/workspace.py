@@ -30,6 +30,7 @@ from .sources import SourceSyncService, register_defaults
 class ResearchWorkspace:
     def __init__(self, directory, *, adapters=None):
         self.active_role = self.active_collector = None
+        self._collector = None
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True)
         self.knowledge = KnowledgeStore(self.directory / 'knowledge.sqlite3')
@@ -83,6 +84,30 @@ class ResearchWorkspace:
                 rows.append(item)
         return rows
 
+    def attach_collector(self, store):
+        self._collector = store
+
+    def _local_claim(self, session_id, collector_id):
+        if self._collector is not None and collector_id == self._collector.collector_id:
+            return self._collector.latest_claim(session_id)
+        return None
+
+    def refresh_bp_claim(self, session_id):
+        """Only the collector can change ownership, and only for verified legacy clips."""
+        key = 'bp-analysis:' + session_id
+        with self._state_lock:
+            entry = self._setting(key)
+            if not entry:
+                return None
+            claim = self._local_claim(session_id, entry.get('collector_id'))
+            if claim and claim['revision'] != entry.get('claim_revision'):
+                entry = {k: entry[k] for k in ('session_id', 'collector_id', 'manifest_sha256',
+                         'frame_count', 'frames', 'received', 'created_at') if k in entry}
+                entry.update(role_id=claim['role_id'], claim_revision=claim['revision'],
+                             status='needs_review', missing=['case', 'battle_version_id', 'reviewed_fields'])
+                self._set(key, entry)
+            return entry
+
     def register_bp_clip(self, session_id, *, frame_count, manifest_sha256=None,
                          collector_id=None, role_id=None, frames=None, received=False):
         """Put a sealed BP clip in the local analysis inbox.
@@ -105,7 +130,10 @@ class ResearchWorkspace:
         if frames is not None and len(evidence) != frame_count:
             raise ValueError('BP 帧数与证据不一致')
         key = 'bp-analysis:' + session_id
-        prior = self._setting(key)
+        claim = self._local_claim(session_id, collector_id)
+        if claim and claim['role_id'] != role_id:
+            raise ValueError('旧片段认领已变化，请重新选择')
+        prior = self.refresh_bp_claim(session_id)
         if prior and (prior.get('collector_id'), prior.get('role_id')) != (collector_id, role_id):
             raise ValueError('BP 片段来源设备或角色冲突')
         if prior and prior.get('manifest_sha256') == manifest_sha256 and prior.get('frame_count') == frame_count:
@@ -119,15 +147,19 @@ class ResearchWorkspace:
                      manifest_sha256=manifest_sha256, collector_id=collector_id, role_id=role_id,
                      status='needs_review', missing=['case', 'battle_version_id', 'reviewed_fields'],
                      created_at=datetime.now(timezone.utc).isoformat())
+        if claim:
+            entry['claim_revision'] = claim['revision']
         self._set(key, entry)
         return deepcopy(entry)
 
     def list_bp_analysis_entries(self):
         entries = [value for _, value in self._settings_with_prefix('bp-analysis:')]
+        if self._collector is not None:
+            entries = [self.refresh_bp_claim(e['session_id']) for e in entries]
         return sorted(entries, key=lambda row: (row.get('created_at', ''), row.get('session_id', '')), reverse=True)
 
     def _bp_entry(self, session_id):
-        entry = self._setting('bp-analysis:' + str(session_id))
+        entry = self.refresh_bp_claim(str(session_id))
         if not entry:
             raise ValueError('BP 片段尚未登记待分析')
         return entry
@@ -175,7 +207,8 @@ class ResearchWorkspace:
         self._set('bp-analysis:' + str(session_id), entry)
         return deepcopy(entry)
 
-    def analyze_bp_clip(self, session_id, *, endpoint='', model='', api_key='', include_history=False):
+    def analyze_bp_clip(self, session_id, *, endpoint='', model='', api_key='', include_history=False,
+                        expected_preview=None):
         """Run the existing Coach contract for a bound, reviewed clip.
 
         The returned trace deliberately keeps model timing and input/version
@@ -186,6 +219,11 @@ class ResearchWorkspace:
         coach = Coach(self)
         if entry.get('status') != 'ready' or not entry.get('case_id'):
             raise ValueError('请先审核字段、版本和证据，再开始分析')
+        if expected_preview is not None and (
+                expected_preview['request']['case_id'] != entry['case_id']
+                or expected_preview['context']['revision'] != entry['case_revision']
+                or expected_preview['context_sha256'] != entry['context_sha256']):
+            raise ValueError('当前预览与绑定片段不一致，请重新预览')
         self._check_binding(entry, self.cases.get(entry['case_id'])['raw_record'])
         if entry.get('include_history') is not include_history:
             raise ValueError('发送历史设置已变化，请重新预览')
