@@ -135,6 +135,11 @@ class TrialPanel:
         self.case.configure(values=())
         self.case.set('')
         self.history.set(False)
+        self.pool_key = ('role-pool:' + json.dumps([collector_id, role['role_id']])
+                         if collector_id and role['role_id'] else None)
+        self.saved_pool = self.workspace._setting(self.pool_key, []) if self.pool_key else []
+        self.live.pool.set('、'.join(self.saved_pool))
+        self.live.server.set(role['server'])
         self.server.set(role['server'])
         self.side.set('左侧')
         self.actor.set('我方')
@@ -206,17 +211,62 @@ class TrialPanel:
                 _label(row, label)
                 var = self.fields[key] = tk.StringVar(row)
                 ttk.Entry(row, textvariable=var, width=12).pack(side='left', fill='x', expand=True, padx=(0, 5))
+        self.pool_key, self.saved_pool = None, []
+        row = _row(self.draft)
+        self.save_pool = ttk.Button(row, command=self._save_pool)
+        self.save_pool.pack(side='left')
+        self.pool_note = tk.StringVar(row)
+        ttk.Label(row, textvariable=self.pool_note, style='Note.TLabel', wraplength=310).pack(side='left', padx=6)
         self._fill()
         for var in (*self.fields.values(), self.side, self.actor, self.stage, self.when, self.server):
             var.trace_add('write', self.invalidate)
         self.sandbox.trace_add('write', self._fill)
 
+    def practice_pool(self):
+        return list(self.saved_pool) if self.sandbox.get() else self.draft_inputs()['pool']
+
+    def _save_pool(self):
+        if self.sandbox.get() or not self.pool_key:
+            return
+        names = self.draft_inputs()['pool']
+        if not names or len(names) > 250 or len(set(names)) != len(names):
+            self.pool_note.set('请填写 1 至 250 个不重复的名士。')
+            return
+        from .coach import character_ids
+        catalog = character_ids()
+        if any(name.split('@')[0] not in catalog or name.endswith('@') or name.count('@') > 1
+               or len(name) > 50 for name in names):
+            self.pool_note.set('请核对名士全名，变体可写作「李白@乙」。')
+            return
+        self.workspace._set(self.pool_key, names)
+        self.saved_pool = names
+        self.live.pool.set('、'.join(names))
+        self.save_pool.configure(text='覆盖本角色名士池')
+        self._pool_hint()
+
+    def _pool_hint(self):
+        if self.sandbox.get():
+            note = '虚构示例不保存。'
+        elif not self.pool_key:
+            note = '请先在采集页选择游戏角色。'
+        elif any('@' in name for name in self.saved_pool):
+            note = '已保存变体供演练。实战读屏仅支持目录全名，请另行核对。'
+        elif self.saved_pool:
+            note = f'本机已保存 {len(self.saved_pool)} 人，切换后恢复已保存的名单。'
+        else:
+            note = '仅保存「确认可用」，切换后恢复已保存的名单。'
+        self.pool_note.set(note)
+
     def _fill(self, *_):
         values = dict(pool='勾践、刘禹锡、王羲之', replies='项羽、刘邦', our='李白、杜甫、王昭君、武则天',
-                      opponent='苏轼、李清照、嬴政、韩非') if self.sandbox.get() else {}
+                      opponent='苏轼、李清照、嬴政、韩非') if self.sandbox.get() else dict(pool='、'.join(self.saved_pool))
         for key, var in self.fields.items():
             var.set(values.get(key, ''))
-        self.scope.configure(state='disabled' if values else 'normal')
+        demo = self.sandbox.get()
+        self.scope.configure(state='disabled' if demo else 'normal')
+        self.save_pool.configure(text='覆盖本角色名士池' if self.saved_pool else '保存本角色名士池',
+                                 state='disabled' if demo or not self.pool_key else 'normal')
+        self._pool_hint()
         self.when.set('')
         self.history.set(False)
 
