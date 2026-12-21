@@ -139,7 +139,15 @@ class CollectorView:
         for key, title in self.NAV:
             page = ScrollPage(self.stack)
             page.grid(row=0, column=0, sticky='nsew')
-            ttk.Label(page.body, text=title, style='Title.TLabel').pack(anchor='w', pady=(0, 6))
+            heading = ttk.Frame(page.body)
+            heading.pack(fill='x', pady=(0, 6))
+            ttk.Label(heading, text=title, style='Title.TLabel').pack(side='left')
+            if key in ('coach', 'capture', 'replay'):
+                action, label = {'coach': ('six-practice', '六选五练习'),
+                                 'capture': ('capture-weekly', '本周复盘'),
+                                 'replay': ('weekly', '本周复盘')}[key]
+                self.buttons[action] = ttk.Button(heading, text=label)
+                self.buttons[action].pack(side='right')
             self.pages[key] = page
         footer = ttk.Frame(workspace, style='Paper.TFrame', padding=(22, 11))
         footer.grid(row=2, column=0, sticky='ew')
