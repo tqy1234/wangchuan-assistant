@@ -124,6 +124,22 @@ class TrialPanel:
         self.timer = parent.after(50, self._poll)
         self._preview()
 
+    def switch_role(self, role):
+        """Invalidate pending jobs as well as already displayed private inputs."""
+        self.invalidate()
+        self.pending_clip = None
+        self.clip_status.set('')
+        self.cases = []
+        self.case.configure(values=())
+        self.case.set('')
+        self.history.set(False)
+        self.server.set(role['server'])
+        self.side.set('左侧')
+        self.actor.set('我方')
+        self.stage.set('选人')
+        self._fill()
+        self.status.set('已切换游戏角色，请重新核对区服、可用名士和当前局面。')
+
     def open_clip(self, entry):
         self.pending_clip = dict(entry)
         self.mine.set(True)

@@ -247,6 +247,22 @@ class TkCase(unittest.TestCase):
             view = observed['views']['main']
             view.nav['capture'].invoke()
             view.buttons['start'].invoke()
+            self.assertFalse(recorder.active)
+            self.assertIn('角色', view.notice.get())
+            def enter_nickname():
+                dialog = next(w for w in self.root.winfo_children() if isinstance(w, tk.Toplevel))
+                dialog.name.insert(0, '山月')
+                dialog.ok()
+            self.root.after(80, enter_nickname)
+            view.buttons['role-add'].invoke()
+            self.assertIn('山月', view.role_box.get())
+            with patch('tkinter.messagebox.askyesno', side_effect=[False, True]) as confirm:
+                view.buttons['start'].invoke()
+                self.assertFalse(recorder.active)
+                self.assertIn('山月', confirm.call_args.args[1])
+                view.buttons['start'].invoke()
+            self.assertTrue(view.role_box.instate(['disabled']))
+            self.assertTrue(view.buttons['role-add'].instate(['disabled']))
             wait(lambda: recorder.active and view.buttons['start'].instate(['disabled'])
                  and view.space_warning.get(), report)
         def report():
@@ -272,6 +288,8 @@ class TkCase(unittest.TestCase):
             wait(lambda: bool(view.session_box['values']), export_capture)
         def export_capture():
             view = observed['views']['main']
+            self.assertTrue(view.role_box.instate(['readonly']))
+            self.assertIn('山月', view.session_box.get())
             view.buttons['capture-export'].invoke()
             wait(lambda: capture_zip.exists(), close)
         self.root.after(20, begin)

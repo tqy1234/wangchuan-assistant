@@ -22,10 +22,10 @@ class ReplayPanel:
         ttk.Label(self.frame, textvariable=self.status, style='Note.TLabel', wraplength=600).pack(anchor='w', pady=(0, 12))
         grid = ttk.Frame(self.frame, style='Paper.TFrame')
         grid.pack(fill='both', expand=True)
-        columns = ('time', 'matches', 'state', 'revision')
+        columns = ('owner', 'time', 'matches', 'state', 'revision')
         self.tree = ttk.Treeview(grid, columns=columns, show='headings', height=7, selectmode='browse')
-        for key, title, width in [('time', '采集开始', 230), ('matches', '候选局', 90),
-                                  ('state', '会话状态', 130), ('revision', '报告修订', 90)]:
+        for key, title, width in [('owner', '游戏角色', 158), ('time', '采集开始', 170), ('matches', '候选局', 75),
+                                  ('state', '会话状态', 85), ('revision', '报告修订', 85)]:
             self.tree.heading(key, text=title)
             self.tree.column(key, width=width, minwidth=70, anchor='w', stretch=key=='time')
         scrollbar = ttk.Scrollbar(grid, orient='vertical', command=self.tree.yview)
@@ -61,7 +61,7 @@ class ReplayPanel:
         self.export_button.configure(state='normal' if can_export else 'disabled')
         self.on_available(can_export)
         s = next((s for s in self.sessions if s['session_id'] == selected), None)
-        self.on_selection(f"已选择：{s['started_at'][:19]} · {s['matches']}候选局 · 会话 {selected[:8]}" if s
+        self.on_selection(f"已选择：{s.get('owner', '归属未知')} · {s['started_at'][:19]} · {s['matches']}候选局 · 会话 {selected[:8]}" if s
                           else '先到“本地复盘”选择一个会话。')
 
     def update(self, summaries, error=''):
@@ -74,7 +74,7 @@ class ReplayPanel:
                 self.tree.delete(removed)
             for index, s in enumerate(summaries):
                 state = {'recording': '采集中', 'stopped': '已停止', 'interrupted': '中断'}.get(s.get('state'), '待核对')
-                values = (s['started_at'][:19].replace('T', ' '), s['matches'], state, f"r{s['revision']}")
+                values = (s.get('owner', '归属未知'), s['started_at'][:19].replace('T', ' '), s['matches'], state, f"r{s['revision']}")
                 if s['session_id'] in current:
                     self.tree.item(s['session_id'], values=values)
                     self.tree.move(s['session_id'], '', index)

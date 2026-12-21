@@ -14,6 +14,7 @@ from tkinter import filedialog
 
 from .bp_clips_gui import ClipPanel
 from .gui_layout import CollectorView
+from .role_gui import RolePanel, claim_record
 from .pages import LABELS, PageProblem
 from .transport import HttpTransport
 
@@ -70,6 +71,9 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
             return
         device = selected_device()
         if device:
+            if recorder.active or not roles.confirm(view.device_box.get()) or closing.is_set():
+                return
+            roles.lock(True)
             recorder.start(device)
             view.notice.set('采集已请求。正常游玩即可；候选报告随关键帧逐步更新。')
         else:
@@ -143,6 +147,12 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
                 messages.put(('notice', '旧策略保留设置已保存；报告引用的图片仍受保护。'))
         job('retention', work)
 
+    def claim_capture():
+        index = view.session_box.current()
+        if not recorder.active and 0 <= index < len(export_sessions):
+            session = export_sessions[index]
+            claim_record(view, store, session, '采集会话', roles.label(session.get('role_id')))
+
     def export_capture():
         index = view.session_box.current()
         if not 0 <= index < len(export_sessions):
@@ -166,7 +176,7 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
     callbacks = {'discover': discover, 'start': start, 'stop': stop, 'stop-top': stop,
                  'calibrate-screen': calibrate_screen, 'calibrate-file': calibrate_file,
                  'clear-template': clear_template, 'pair': pair, 'capture-export': export_capture,
-                 'retry-sync': sync.wake.set,
+                 'retry-sync': sync.wake.set, 'capture-claim': claim_capture,
                  'open-data': lambda: job('open-data', lambda: open_folder(store.directory))}
     for key, callback in callbacks.items():
         view.buttons[key].configure(command=callback)
@@ -182,7 +192,7 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
             digest = hashlib.sha256(manifest.read_bytes()).hexdigest() if manifest.is_file() else None
             entry = research.register_bp_clip(
                 session['session_id'], frame_count=session['frames'],
-                manifest_sha256=digest, collector_id=store.collector_id)
+                manifest_sha256=digest, collector_id=store.collector_id, role_id=session.get('role_id'))
         except (OSError, ValueError, RuntimeError):
             messages.put(('notice', '片段未登记到分析工作台，原始采集数据已保留。'))
             return
@@ -194,6 +204,13 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
     clips = (ClipPanel(view, recorder, job, messages, store=store,
                        on_analysis=send_clip_to_analysis)
              if hasattr(recorder, 'clips') else None)
+    def role_changed(new):
+        if trial:
+            trial.switch_role(store.current_role())
+        if clips:
+            clips.role_changed(new)
+
+    roles = RolePanel(view, store, recorder, role_changed)
     replay_panel = None
     if replay:
         from .replay_gui import ReplayPanel
@@ -222,7 +239,9 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
                     warned = usage['warning']
                     next_scan = time.monotonic() + 10
                 if replay:
-                    summaries = [{'session_id': r['session_id'], 'started_at': r['started_at'],
+                    owners = {s['id']: s.get('role_id') for s in sessions}
+                    summaries = [{'role_id': owners.get(r['session_id']),
+                                  'session_id': r['session_id'], 'started_at': r['started_at'],
                                   'matches': len(r['records']), 'revision': r['revision'],
                                   'state': r['session_state']} for r in replay.replay.list_reports()]
                     messages.put(('replay-status', summaries, replay.last_error))
@@ -233,6 +252,7 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
     def close():
         if not closing.is_set():
             closing.set()
+            roles.lock(True)
             recorder.stop()
             sync.stop()
             if clips:
@@ -285,7 +305,7 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
                     view.device_box.set('')
                 view.notice.set(event[2])
             elif kind == 'replay-status' and replay_panel:
-                replay_panel.update(event[1], event[2])
+                replay_panel.update([dict(row, owner=roles.label(row['role_id'])) for row in event[1]], event[2])
             elif kind == 'storage':
                 view.show_storage(*event[1:])
             elif kind == 'status':
@@ -297,7 +317,7 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
                     index = view.session_box.current()
                     selected = export_sessions[index]['id'] if 0 <= index < len(export_sessions) else None
                     export_sessions = sessions
-                    view.session_box['values'] = [f"{s['started_at'][:19]} · {s['frames']} 帧 · "
+                    view.session_box['values'] = [f"{roles.label(s.get('role_id'))} · {s['started_at'][:19]} · {s['frames']} 帧 · "
                         f"{'中断' if s['state'] == 'interrupted' else '已停止'} · {s['id'][:8]}"
                         f"{'（部分已清理）' if s['released'] else ''}" for s in sessions]
                     if sessions:
@@ -313,6 +333,13 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
         last_active = active
         view.capture_status.set(recorder.status)
         if not closing.is_set():
+            roles.lock(active)
+            index = view.session_box.current()
+            selected = export_sessions[index] if 0 <= index < len(export_sessions) else None
+            undo = selected and selected.get('role_claimed')
+            mutable = selected and not active and (undo or not selected.get('role_id'))
+            view.buttons['capture-claim'].configure(text='撤回认领' if undo else '认领旧局',
+                                                    state='normal' if mutable else 'disabled')
             if clips:
                 clips.update(jobs)
             view.status_short.set('采集任务运行中' if active else '已就绪' if devices else

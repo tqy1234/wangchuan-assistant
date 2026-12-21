@@ -64,6 +64,22 @@ class TrialTests(unittest.TestCase):
         gc.collect()
         self.assertFalse(self.errors)
 
+    def test_switch_role_clears_prior_clip_manual_pool_and_preview(self):
+        panel = self.panel
+        panel.sandbox.set(False)
+        panel.fields['pool'].set('李白')
+        panel.open_clip({'session_id': 'old', 'frame_count': 2, 'role_id': 'old-role'})
+        panel.history.set(True)
+        panel.switch_role({'role_id': 'new-role', 'server': '新区'})
+        self.assertIsNone(panel.pending_clip)
+        self.assertFalse(panel.clip_status.get())
+        self.assertFalse(panel.history.get())
+        self.assertFalse(panel.fields['pool'].get())
+        self.assertEqual(panel.server.get(), '新区')
+        self.assertIsNone(panel.preview)
+        self.assertTrue(panel.send.instate(['disabled']))
+        self.assertEqual(panel.case.get(), '')
+
     def test_demo_is_local_and_revisions_require_a_new_preview(self):
         p = self.panel
         self.assertIn('虚构', p.summary.get('1.0', 'end'))
