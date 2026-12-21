@@ -78,6 +78,17 @@ class TkCase(unittest.TestCase):
         view.buttons['go-settings'].invoke()
         self.assertEqual(view.current, 'settings')
 
+    def test_report_and_practice_entry_points_visible_without_scrolling(self):
+        view = CollectorView(self.root, keyframes=True, replay_enabled=True, research_enabled=True,
+                             data_directory=self.path, config={}, release_enabled=False)
+        self.root.geometry('1120x668')
+        for page, key in [('coach', 'six-practice'), ('replay', 'weekly'), ('capture', 'capture-weekly')]:
+            view.show(page)
+            self.root.update()
+            button = view.buttons[key]
+            self.assertTrue(button.winfo_viewable())
+            self.assertLess(button.winfo_rooty() - view.pages[page].canvas.winfo_rooty(), 100)
+
     def test_legacy_or_no_report_states(self):
         view = self.view(keyframes=False, replay=False)
         self.assertTrue(hasattr(view, 'retention_box'))

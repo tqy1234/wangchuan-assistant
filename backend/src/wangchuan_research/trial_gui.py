@@ -124,9 +124,11 @@ class TrialPanel:
         self.timer = parent.after(50, self._poll)
         self._preview()
 
-    def switch_role(self, role):
+    def switch_role(self, role, *, collector_id=None):
         """Invalidate pending jobs as well as already displayed private inputs."""
         self.invalidate()
+        if hasattr(self.workspace, 'set_active_role'):
+            self.workspace.set_active_role(role['role_id'], collector_id=collector_id)
         self.pending_clip = None
         self.clip_status.set('')
         self.cases = []
@@ -241,7 +243,7 @@ class TrialPanel:
             self.real.pack(fill='x')
             self.case.set('')
             self.cases = []
-            self._submit(self.workspace.cases.list_cases, self._listed)
+            self._submit(getattr(self.workspace, 'role_cases', self.workspace.cases.list_cases), self._listed)
         else:
             self.real.pack_forget()
             self.demo_row.pack(fill='x', pady=3)
@@ -381,11 +383,13 @@ class TrialPanel:
         _put(self.payload, json.dumps(preview['context'], ensure_ascii=False, indent=2))
         self.details.select(0)
         self.status.set('本地预览，尚未发送。' if preview['ready'] else '仅查看事实，请先补齐待核项。')
-        if self.pending_clip and not preview.get('demo') and self.cases and self.case.current() >= 0:
+        if (self.active == 0 and self.mine.get() and self.pending_clip
+                and not preview.get('demo') and self.cases and self.case.current() >= 0):
             case = self.cases[self.case.current()]
             try:
                 bound = self.workspace.bind_bp_clip(
-                    self.pending_clip['session_id'], case['case_id'], expected_revision=case['revision'])
+                    self.pending_clip['session_id'], case['case_id'], expected_revision=case['revision'],
+                    include_history=bool(preview['request']['include_history']))
                 self.clip_status.set(
                     '片段已绑定当前审核案例，可离线查看或发送模型。'
                     if bound['status'] == 'ready'
@@ -408,10 +412,13 @@ class TrialPanel:
         self.episodes.invalidate()
         _put(self.output, '')
 
+        clip = self.pending_clip if self.active == 0 and self.mine.get() else None
+
         def run():
-            if self.pending_clip:
+            if clip:
                 result = self.workspace.analyze_bp_clip(
-                    self.pending_clip['session_id'], endpoint=endpoint, model=model, api_key=key)
+                    clip['session_id'], endpoint=endpoint, model=model, api_key=key,
+                    include_history=bool(preview['request']['include_history']))
                 result.setdefault('cached', False)
             else:
                 result = coach.run(preview, endpoint=endpoint, model=model, api_key=key)

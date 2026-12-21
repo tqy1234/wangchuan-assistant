@@ -13,6 +13,7 @@ import tkinter as tk
 from tkinter import filedialog
 
 from .bp_clips_gui import ClipPanel
+from .bp_manifest import MAX_MANIFEST, parse_manifest, redirected
 from .gui_layout import CollectorView
 from .role_gui import RolePanel, claim_record
 from .pages import LABELS, PageProblem
@@ -173,7 +174,21 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
                 messages.put(('notice', '采集包已导出。可在 Mac“Windows 接入”校验并导入；不会自动确认完整对局。'))
             job('export-capture', work)
 
-    callbacks = {'discover': discover, 'start': start, 'stop': stop, 'stop-top': stop,
+    def show_weekly():
+        from wangchuan_research.weekly_gui import open_weekly
+        open_weekly(root, store, workspace=research)
+
+    def show_practice():
+        from wangchuan_research.six_practice_gui import open_practice
+        role = store.current_role()
+        pool = trial.draft_inputs()['pool'] if role and trial and not trial.sandbox.get() else ()
+        open_practice(root, role_id=role['role_id'] if role else '', pool=pool)
+
+    if research is not None:
+        view.buttons['six-practice'].configure(command=show_practice)
+
+    callbacks = {'weekly': show_weekly, 'capture-weekly': show_weekly,
+                 'discover': discover, 'start': start, 'stop': stop, 'stop-top': stop,
                  'calibrate-screen': calibrate_screen, 'calibrate-file': calibrate_file,
                  'clear-template': clear_template, 'pair': pair, 'capture-export': export_capture,
                  'retry-sync': sync.wake.set, 'capture-claim': claim_capture,
@@ -189,10 +204,18 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
             return
         try:
             manifest = recorder.clips.directory / session['session_id'] / 'manifest.json'
-            digest = hashlib.sha256(manifest.read_bytes()).hexdigest() if manifest.is_file() else None
+            if redirected(manifest) or redirected(manifest.parent) or manifest.stat().st_size > MAX_MANIFEST:
+                raise ValueError('片段清单路径或大小无效')
+            raw = manifest.read_bytes()
+            data = parse_manifest(raw, session['session_id'])
+            if (data['collector_id'] != store.collector_id or data['expected_frames'] != session['frames']
+                    or (data.get('role_id') and data['role_id'] != session.get('role_id'))):
+                raise ValueError('片段归属或帧数有变')
+            digest = hashlib.sha256(raw).hexdigest()
             entry = research.register_bp_clip(
                 session['session_id'], frame_count=session['frames'],
-                manifest_sha256=digest, collector_id=store.collector_id, role_id=session.get('role_id'))
+                manifest_sha256=digest, collector_id=store.collector_id,
+                role_id=session.get('role_id'), frames=data['frames'])
         except (OSError, ValueError, RuntimeError):
             messages.put(('notice', '片段未登记到分析工作台，原始采集数据已保留。'))
             return
@@ -206,7 +229,7 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
              if hasattr(recorder, 'clips') else None)
     def role_changed(new):
         if trial:
-            trial.switch_role(store.current_role())
+            trial.switch_role(store.current_role(), collector_id=store.collector_id)
         if clips:
             clips.role_changed(new)
 
