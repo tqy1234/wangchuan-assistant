@@ -17,15 +17,17 @@ class FieldReviewForm:
             button=ttk.Button(row,text=title,command=action);button.pack(side='left',padx=(0,8));self.buttons.append(button)
         self.side=tk.StringVar(host,value='unknown')
         self.mode=tk.StringVar(host,value='unknown')
+        self.draft_mode=tk.StringVar(host,value='unknown')
         self.result=tk.StringVar(host,value='unknown')
         self.widgets=[]
         for label,variable,values in (('我方屏幕侧',self.side,('unknown','left','right')),
-            ('玩法',self.mode,('unknown','target')),('胜负（我方）',self.result,('unknown','win','loss'))):
+            ('玩法',self.mode,('unknown','target')),
+            ('已核对 BP 规则',self.draft_mode,('unknown','five_of_five','five_of_six')),('胜负（我方）',self.result,('unknown','win','loss'))):
             row=ttk.Frame(host);row.pack(fill='x',pady=5)
             ttk.Label(row,text=label,width=16).pack(side='left')
             box=ttk.Combobox(row,textvariable=variable,values=values,state='readonly',width=24)
             box.pack(side='left');self.widgets.append(box)
-        ttk.Label(host,text='unknown=未知，target=目标五选五，win/loss=人报胜负。名单是物理卡位，不能当逐手顺序。',wraplength=650).pack(anchor='w',pady=10)
+        ttk.Label(host,text='target=金戈，规则须单独核对。five_of_five=五选五，five_of_six=六选五，unknown=未知。名单是物理卡位，不能当逐手顺序。',wraplength=650).pack(anchor='w',pady=10)
         self.accept_names = tk.BooleanVar(host)
         self.proposed_fields = {}
         self.confirm_names = ttk.Checkbutton(host, text='我已逐名核对，保存时一并确认所列未改名的提案',
@@ -60,7 +62,7 @@ class FieldReviewForm:
         row=ttk.Frame(host);row.pack(fill='x',pady=10)
         ttk.Label(row,text='审核人',width=16).pack(side='left')
         entry=ttk.Entry(row,textvariable=reviewer);entry.pack(side='left');self.widgets.append(entry)
-        ttk.Label(host,text='Ban 和逐手均按当前手工填写保存。Ban 为空表示已核对为无 Ban，逐手按实际顺序填写。无图时属于人工声明，规范名士ID缺失仍待映射。',wraplength=650).pack(anchor='w')
+        ttk.Label(host,text='Ban 和逐手均按当前手工填写保存。Ban 留空表示未知，明确无 Ban 请填“无”，逐手按实际顺序填写。无图时属于人工声明，规范名士ID缺失仍待映射。',wraplength=650).pack(anchor='w')
         self.set_busy(False)
 
     def load(self, detail):
@@ -77,6 +79,7 @@ class FieldReviewForm:
                 value=field.get('value') if field.get('status')=='confirmed' else None
                 if isinstance(value,dict):value=value.get('value')
                 var.set(value or 'unknown')
+            self.draft_mode.set(fields.get('draft_mode', {}).get('value') or raw.get('draft_mode') or 'unknown')
             for side,variables in self.names.items():
                 field=fields.get('lineup_'+side,{})
                 values=(field.get('value') or []) if field.get('status')=='confirmed' else []
@@ -90,7 +93,8 @@ class FieldReviewForm:
                 for key, target in ((f'ban_{side}', self.bans[side]), (f'pick_{side}', self.picks[side])):
                     field = fields.get(key, {})
                     values = field.get('value') if field.get('status') == 'confirmed' else []
-                    target.set(','.join(v.get('name', '') for v in values if isinstance(v, dict)))
+                    target.set('无' if key.startswith('ban_') and field.get('status') == 'confirmed'
+                               and values == [] else ','.join(v.get('name', '') for v in values or [] if isinstance(v, dict)))
             self.baseline = self._values()
         conflicts = case.get('metadata', {}).get('source_conflicts', [])
         status='有待核对读图提案' if self.proposal and not self.proposal.get('stale') else '暂无当前有效读图提案'
@@ -119,13 +123,14 @@ class FieldReviewForm:
         out={key:[v.get().strip() or None for v in variables] for key,variables in self.names.items()}
         out={'lineup_'+k:v for k,v in out.items()}
         for side in ('left', 'right'):
-            out['ban_' + side] = [{'name': n.strip(),
-                                   'blocked_for': 'opponent' if side == 'left' else 'our'}
-                                  for n in self.bans[side].get().split(',') if n.strip()]
+            text = self.bans[side].get().strip()
+            out['ban_' + side] = None if not text else [] if text == '无' else [
+                {'name': n.strip(), 'blocked_for': 'right' if side == 'left' else 'left'}
+                for n in text.replace('，', ',').split(',') if n.strip()]
             out['pick_' + side] = [{'name': n.strip(), 'pick_no': index}
                                    for index, n in enumerate(self.picks[side].get().split(','), 1)
                                    if n.strip()]
-        out.update(our_screen_side=None if self.side.get()=='unknown' else self.side.get(),
+        out.update(draft_mode=self.draft_mode.get(), our_screen_side=None if self.side.get()=='unknown' else self.side.get(),
                    mode=None if self.mode.get()=='unknown' else self.mode.get(),
                    result=None if self.result.get()=='unknown' else self.result.get())
         return out

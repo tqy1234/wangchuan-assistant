@@ -28,7 +28,7 @@ def field_value(raw, key):
     if key.startswith('lineup_') and isinstance(value, list): return [v.get('name') for v in value]
     return value
 
-ALLOWED = {'our_screen_side', 'mode', 'result', 'lineup_left', 'lineup_right',
+ALLOWED = {'our_screen_side', 'mode', 'draft_mode', 'result', 'lineup_left', 'lineup_right',
            'ban_left', 'ban_right', 'pick_left', 'pick_right'}
 
 
@@ -109,6 +109,8 @@ def validate_changes(raw, changes):
     for name, value in out.items():
         if name == 'our_screen_side' and value not in (None, 'left', 'right'):
             raise ValueError('invalid screen side')
+        if name == 'draft_mode' and value not in ('unknown', 'five_of_five', 'five_of_six'):
+            raise ValueError('invalid draft mode')
         if name == 'mode' and value not in (None, 'target'):
             raise ValueError('invalid mode')
         if name == 'result' and value not in (None, 'win', 'loss'):
@@ -135,6 +137,8 @@ def validate_changes(raw, changes):
                         'origin': 'human_reported', 'source': None})
             out[name] = members
         if name.startswith('ban_'):
+            if value is None:
+                continue
             if not isinstance(value, list) or len(value) > 8:
                 raise ValueError('invalid ban list')
             items = []
@@ -143,11 +147,11 @@ def validate_changes(raw, changes):
                     text = item.strip()
                     if not text or len(text) > 50:
                         raise ValueError('invalid ban name')
-                    item = {'name': text, 'blocked_for': 'opponent' if name.endswith('left') else 'our'}
+                    item = {'name': text, 'blocked_for': 'right' if name.endswith('left') else 'left'}
                 if not isinstance(item, dict) or not isinstance(item.get('name'), str):
                     raise ValueError('invalid ban entry')
                 text = item['name'].strip()
-                blocked = item.get('blocked_for') or ('opponent' if name.endswith('left') else 'our')
+                blocked = item.get('blocked_for') or ('right' if name.endswith('left') else 'left')
                 if not text or len(text) > 50 or blocked not in ('our', 'opponent', 'left', 'right'):
                     raise ValueError('invalid ban entry')
                 items.append({'name': text, 'blocked_for': blocked, 'status': 'confirmed',

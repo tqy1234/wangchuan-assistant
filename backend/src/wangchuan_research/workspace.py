@@ -29,6 +29,7 @@ from .sources import SourceSyncService, register_defaults
 
 class ResearchWorkspace:
     def __init__(self, directory, *, adapters=None):
+        self.active_role = self.active_collector = None
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True)
         self.knowledge = KnowledgeStore(self.directory / 'knowledge.sqlite3')
@@ -66,7 +67,24 @@ class ResearchWorkspace:
             rows = db.execute('SELECT key,value FROM settings WHERE key LIKE ?', (prefix + '%',)).fetchall()
         return [(row['key'], json.loads(row['value'])) for row in rows]
 
-    def register_bp_clip(self, session_id, *, frame_count, manifest_sha256=None, collector_id=None, role_id=None):
+    def weekly_report(self, start_date, role_id, *, store=None, collector_id=None):
+        from .weekly import weekly_report
+        return weekly_report(self, start_date, role_id, store=store, collector_id=collector_id)
+
+    def set_active_role(self, role_id, *, collector_id=None):
+        self.active_role, self.active_collector = role_id, collector_id
+
+    def role_cases(self):
+        rows = []
+        for item in self.cases.list_cases():
+            raw = self.cases.get(item['case_id'])['raw_record']
+            if (raw.get('role_id') == self.active_role and
+                    (not self.active_collector or raw.get('collector_id') == self.active_collector)):
+                rows.append(item)
+        return rows
+
+    def register_bp_clip(self, session_id, *, frame_count, manifest_sha256=None,
+                         collector_id=None, role_id=None, frames=None, received=False):
         """Put a sealed BP clip in the local analysis inbox.
 
         This stores only the clip identity and integrity metadata. A clip is not an
@@ -82,13 +100,22 @@ class ResearchWorkspace:
             raise ValueError('BP 清单摘要无效')
         if collector_id is not None and (not isinstance(collector_id, str) or len(collector_id) > 128):
             raise ValueError('采集设备编号无效')
+        evidence = [{k: f[k] for k in ('frame_id', 'sequence', 'captured_at', 'elapsed_ms',
+                                       'image_sha256', 'sha256') if k in f} for f in frames or []]
+        if frames is not None and len(evidence) != frame_count:
+            raise ValueError('BP 帧数与证据不一致')
         key = 'bp-analysis:' + session_id
         prior = self._setting(key)
         if prior and (prior.get('collector_id'), prior.get('role_id')) != (collector_id, role_id):
             raise ValueError('BP 片段来源设备或角色冲突')
         if prior and prior.get('manifest_sha256') == manifest_sha256 and prior.get('frame_count') == frame_count:
+            if evidence and prior.get('frames') and prior['frames'] != evidence:
+                raise ValueError('BP 片段证据冲突')
+            if (received and not prior.get('received')) or (evidence and not prior.get('frames')):
+                prior.update(received=received or prior.get('received', False), frames=evidence or prior.get('frames', []))
+                self._set(key, prior)
             return deepcopy(prior)
-        entry = dict(session_id=session_id, frame_count=frame_count,
+        entry = dict(session_id=session_id, frame_count=frame_count, frames=evidence, received=received,
                      manifest_sha256=manifest_sha256, collector_id=collector_id, role_id=role_id,
                      status='needs_review', missing=['case', 'battle_version_id', 'reviewed_fields'],
                      created_at=datetime.now(timezone.utc).isoformat())
@@ -105,14 +132,33 @@ class ResearchWorkspace:
             raise ValueError('BP 片段尚未登记待分析')
         return entry
 
-    def bind_bp_clip(self, session_id, case_id, *, expected_revision):
+    def _check_binding(self, entry, raw):
+        if not any((self.active_role, self.active_collector, entry.get('collector_id'),
+                    entry.get('role_id'), raw.get('role_id'), raw.get('collector_id'),
+                    raw.get('session_id'), entry.get('frames'))):
+            return  # Unscoped, offline legacy workbench fixtures.
+        if (not entry.get('role_id') or not entry.get('collector_id')
+                or entry['role_id'] != raw.get('role_id') or entry['collector_id'] != raw.get('collector_id')
+                or self.active_role and self.active_role != entry['role_id']
+                or self.active_collector and self.active_collector != entry['collector_id']):
+            raise ValueError('请核对片段与案例的来源设备和角色')
+        def hashes(frames):
+            return {f.get('image_sha256') or f.get('sha256') for f in frames} - {None, ''}
+        if not (hashes(entry.get('frames', [])) & hashes(raw.get('source_frames', []))):
+            raise ValueError('片段与案例缺少共同画面证据，请先核对')
+
+    def bind_bp_clip(self, session_id, case_id, *, expected_revision, include_history=False):
         """Bind a clip only after Coach has accepted the audited case scope."""
         from .coach import Coach
         entry = self._bp_entry(session_id)
         case = self.cases.get(case_id)
         if case['revision'] != expected_revision:
             raise ValueError('案例修订已变化，请重新核对')
-        preview = Coach(self).preview(case_id, include_history=True)
+        self._check_binding(entry, case['raw_record'])
+        proof = self._setting(f'coach-confirm:{case_id}:{expected_revision}', {})
+        preview = Coach(self).preview(case_id, server=proof.get('server', '国服'), include_history=include_history)
+        entry.pop('analysis', None)
+        entry.update(include_history=include_history, server=proof.get('server', '国服'))
         missing = list(preview.get('missing', []))
         complete = preview['ready'] and not missing
         if not complete and 'reviewed_fields' not in missing:
@@ -121,6 +167,7 @@ class ResearchWorkspace:
                      missing=[] if complete else missing,
                      battle_version_id=preview.get('version', {}).get('version_id'))
         entry['status'] = 'ready' if complete else 'needs_review'
+        entry.setdefault('bindings', {})[case_id] = dict(revision=expected_revision, reviewed=complete)
         if complete:
             entry['context_sha256'] = preview['context_sha256']
         else:
@@ -128,7 +175,7 @@ class ResearchWorkspace:
         self._set('bp-analysis:' + str(session_id), entry)
         return deepcopy(entry)
 
-    def analyze_bp_clip(self, session_id, *, endpoint='', model='', api_key=''):
+    def analyze_bp_clip(self, session_id, *, endpoint='', model='', api_key='', include_history=False):
         """Run the existing Coach contract for a bound, reviewed clip.
 
         The returned trace deliberately keeps model timing and input/version
@@ -139,11 +186,16 @@ class ResearchWorkspace:
         coach = Coach(self)
         if entry.get('status') != 'ready' or not entry.get('case_id'):
             raise ValueError('请先审核字段、版本和证据，再开始分析')
-        preview = coach.preview(entry['case_id'], include_history=True)
+        self._check_binding(entry, self.cases.get(entry['case_id'])['raw_record'])
+        if entry.get('include_history') is not include_history:
+            raise ValueError('发送历史设置已变化，请重新预览')
+        preview = coach.preview(entry['case_id'], server=entry['server'], include_history=include_history)
         if not preview['ready'] or preview['context_sha256'] != entry.get('context_sha256'):
             raise ValueError('案例或版本已变化，请重新绑定 BP 片段')
         started_at = datetime.now(timezone.utc).isoformat()
         result = coach.run(preview, endpoint=endpoint, model=model, api_key=api_key)
+        if self._bp_entry(session_id) != entry:
+            raise ValueError('片段已变化，请重新核对')
         finished_at = datetime.now(timezone.utc).isoformat()
         candidates = list(result.get('candidates') or [])[:3]
         citations = []

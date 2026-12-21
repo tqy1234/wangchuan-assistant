@@ -53,6 +53,7 @@ def _pull(cache, objects, receiver, key, analysis_workspace=None):
         raise ValueError('清单路径无效')
     identity = f'{objects.region}/{objects.bucket}/{key}'.encode()
     receipt = cache / 'receipts' / hashlib.sha256(identity).hexdigest()
+    frame_index = receipt.with_suffix('.frames')
     if not receipt.is_symlink() and receipt.is_file() and receipt.stat().st_size <= 2048:
         previous = receipt.read_bytes()
         if previous == identity:  # Legacy receipts did not include a queue record.
@@ -64,9 +65,17 @@ def _pull(cache, objects, receiver, key, analysis_workspace=None):
         if (isinstance(saved, dict) and saved.get('source') == identity.decode()
                 and saved.get('session_id') == session and saved.get('collector_id') == collector):
             if not saved.get('queued') and analysis_workspace is not None:
+                frames = None
+                if (not frame_index.is_symlink() and frame_index.is_file()
+                        and frame_index.stat().st_size <= MAX_MANIFEST_BYTES):
+                    raw = frame_index.read_bytes()
+                    if hashlib.sha256(raw).hexdigest() != saved['manifest_sha256']:
+                        raise ValueError('待审核清单摘要冲突')
+                    frames = json.loads(raw)['frames']
                 analysis_workspace.register_bp_clip(
                     session, frame_count=saved['frame_count'], collector_id=collector,
-                    role_id=saved['role_id'], manifest_sha256=saved['manifest_sha256'])
+                    role_id=saved['role_id'], manifest_sha256=saved['manifest_sha256'],
+                    frames=frames, received=True)
                 saved['queued'] = True
                 _publish(receipt, json.dumps(saved).encode())
             return 'skipped'
@@ -97,7 +106,9 @@ def _pull(cache, objects, receiver, key, analysis_workspace=None):
                  manifest_sha256=hashlib.sha256(raw).hexdigest(),
                  collector_id=collector, role_id=manifest.role_id)
     if analysis_workspace is not None:
-        analysis_workspace.register_bp_clip(**entry)
+        analysis_workspace.register_bp_clip(**entry, frames=json.loads(raw)['frames'], received=True)
+    else:
+        _publish(frame_index, raw)
     _publish(receipt, json.dumps(dict(entry, source=identity.decode(), queued=analysis_workspace is not None)).encode())
     return 'imported'
 

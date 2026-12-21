@@ -154,6 +154,13 @@ class Coach:
         for row in self._rows(target['demo']):
             if row['case_id'] == target['case_id']:
                 continue
+            if not row['demo'] and (row['scoped'] or target.get('scoped')):
+                if (not target.get('role_id') or not target.get('collector_id')
+                        or any(row.get(k) != target.get(k) for k in ('role_id', 'collector_id', 'draft_mode'))
+                        or row['draft_mode'] != 'five_of_five' or row['order'] != '已核对'
+                        or not row['ban_reviewed'] or row['result'] == 'unknown'):
+                    excluded['角色、模式或审核不符'] += 1
+                    continue
             end = _instant(row['end'])
             if not row['confirmed'] or not end or not _instant(row['start']) or _instant(row['start']) > end:
                 excluded['局界、区服或时间待核'] += 1
@@ -180,6 +187,9 @@ class Coach:
         target = next((r for r in self._demo_rows if r['case_id'] == case_id), None)
         if target is None:
             target = self._real(case_id)
+            if ((self.workspace.active_role and self.workspace.active_role != target['role_id'])
+                    or (self.workspace.active_collector and self.workspace.active_collector != target['collector_id'])):
+                raise CoachError('请核对当前角色和来源设备')
         demo = target['demo']
         request = dict(case_id=case_id, server=server, include_history=include_history)
         if target['confirmed'] and (demo or server == target['server']) and target['mode'] == 'target':
@@ -190,6 +200,11 @@ class Coach:
         lines = [('虚构示例 · ' if demo else '') + '历史版本 · ' + (version.get('version_id') or version['reason']),
                  f"本局 r{target['revision']} · {target['start'] or '时间待核'} · {RESULT[target['result']]}（{target['origin']}）"]
         missing = []
+        if target.get('scoped'):
+            if not target['role_id'] or not target['collector_id']:
+                missing.append('角色及来源设备')
+            if target['draft_mode'] != 'five_of_five':
+                missing.append('五选五规则证据')
         if target.get('proposals'):
             lines.append('尚待逐名核实（未计入事实）　' + '、'.join(target['proposals']))
         if target.get('unmapped'):
@@ -237,14 +252,18 @@ class Coach:
         context = dict(purpose='post_match_review', schema_version=2, prompt_version=1, demo=demo,
                        record_key='R1', revision=target['revision'], facts=facts, missing=missing,
                        battle_version_id=version.get('version_id'), timeline=version.get('fingerprint'),
-                       snapshot=digest([case_id, target['revision'], target['server'], target['start'], target['end']]),
+                       snapshot=digest([case_id, target['revision'], target['server'], target['start'], target['end'],
+                                        target.get('role_id'), target.get('collector_id'), target.get('draft_mode')]),
                        comparisons=[], knowledge_facts=[])
         if include_history:
             context.update(comparison_sha256=comparison_sha, groups=groups, rule=RULE,
                            comparisons=[{k: v for k, v in row.items() if k not in ('case_id', 'summary', 'end')}
                                         for row in rows[:3]])
-        return _finish(context, request, lines, version, groups=groups, comparisons=rows,
-                       comparison_sha256=comparison_sha, excluded=dict(excluded))
+        result = _finish(context, request, lines, version, groups=groups, comparisons=rows,
+                         comparison_sha256=comparison_sha, excluded=dict(excluded))
+        if target.get('scoped') and missing:
+            result['ready'] = False
+        return result
 
     def confirm_case(self, case_id, *, expected_revision, server='国服'):
         row = self._real(case_id)
@@ -283,6 +302,10 @@ class Coach:
                    confirmed_at=_instant(proof.get('confirmed_at')),
                    side=side, mode=read('mode'), confirmed=bool(proof), server=proof.get('server'), proposals=[], unmapped=[],
                    bans=[], order='未知', frames={}, ids={}, ban_reviewed=False, pick_reviewed=False)
+        row.update(role_id=raw.get('role_id'), collector_id=raw.get('collector_id'),
+                   draft_mode=read('draft_mode') or raw.get('draft_mode') or 'unknown',
+                   scoped=bool(raw.get('session_id') or raw.get('role_id') or raw.get('collector_id')
+                               or raw.get('draft_mode') or read('draft_mode')))
         roles = {'left': 'left', 'right': 'right'} if not side else {
             side: 'our', 'left' if side == 'right' else 'right': 'opponent'}
         labels = {'our': '我方', 'opponent': '对方', 'left': '左侧', 'right': '右侧', 'both': '双方'}
@@ -328,6 +351,16 @@ class Coach:
                             else '提案或部分手序待核')
         elif row['pick_reviewed']:
             row['order'] = '已核对'
+        if row['scoped']:
+            for screen in ('left', 'right'):
+                hand = read('pick_' + screen) or []
+                if (len(hand) != 5 or len({p.get('pick_no') for p in hand}) != 5
+                        or {p.get('name') for p in hand} != set(row[roles[screen]])):
+                    row['order'] = '提案或部分手序待核'
+                bans = read('ban_' + screen)
+                if not isinstance(bans, list) or any(not confirmed_name(b) or b.get('blocked_for')
+                        not in ('left', 'right', 'both') for b in bans):
+                    row['ban_reviewed'] = False
         return row
 
     def draft(self, *, server='国服', mode='target', side='left', actor='our', stage='pick',
@@ -359,6 +392,9 @@ class Coach:
             return blocked('请填写带时区的决策时间')
         target = dict(server='虚构服' if demo else server, mode=mode, start=when, end=when, demo=demo,
                       source=None, case_id=None)
+        if not demo:
+            target.update(role_id=self.workspace.active_role, collector_id=self.workspace.active_collector,
+                          scoped=True, draft_mode='five_of_five')
         version = self._version(target, current=current)
         if version['status'] != 'verified':
             return blocked('暂停比较。' + version['reason'])
@@ -401,6 +437,8 @@ class Coach:
                        facts=facts, legal=legal, replies=responses, followups=followups, history=history,
                        comparison_sha256=digest(rows), knowledge_facts=[],
                        comparisons=[{k:v for k,v in r.items() if k not in ('case_id','end','summary')} for r in rows[:3]])
+        if not demo:
+            context['snapshot'] = digest([target['role_id'], target['collector_id'], when, values])
         if not include_history:
             context.pop('comparison_sha256')
             context.pop('history')

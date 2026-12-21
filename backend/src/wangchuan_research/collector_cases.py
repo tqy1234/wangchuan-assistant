@@ -75,6 +75,7 @@ def report_packet(report):
         packet['records'].append({'schema_version': 1, 'batch_id': batch, 'match_id': key,
             'record_key': key, 'revision': revision, 'session_id': session,
             'source_kind': 'collector_candidate_report', 'our_screen_side': None,
+            'collector_id': collector, 'role_id': report.get('role_id'),
             'players': {}, 'fields': fields, 'source_frames': frames, 'missing': [],
             'capture_missing': deepcopy(row.get('missing', [])),
             'capture_warnings': deepcopy(row.get('warnings', [])),

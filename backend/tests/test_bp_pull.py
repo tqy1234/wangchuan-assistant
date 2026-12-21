@@ -318,3 +318,21 @@ def test_receipt_can_restore_missing_role_queue_after_restart_without_redownload
         assert entry['role_id'] == owner
     finally:
         research.close()
+
+
+def test_deferred_receipt_keeps_original_bp_times_and_repeated_frame_mapping(client, tmp_path, png):
+    from wangchuan_research.workspace import ResearchWorkspace
+    bucket = Bucket()
+    bucket.publish(png, png)
+    receiver = client.app.state.collector_receiver
+    assert pull_once(tmp_path, bucket, receiver)['imported'] == 1
+    ws = ResearchWorkspace(tmp_path / 'research')
+    try:
+        bucket.downloads.clear()
+        assert pull_once(tmp_path, bucket, receiver, ws)['skipped'] == 1
+        assert bucket.downloads == []
+        report = ws.weekly_report('2026-12-14', None)
+        assert report['counts']['received'] == 1
+        assert [r['sequence'] for r in report['clips'][0]['evidence']] == [1, 2]
+    finally:
+        ws.close()
