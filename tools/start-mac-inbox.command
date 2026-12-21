@@ -1,6 +1,6 @@
 #!/bin/bash
 set -eu
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 for python in "$PWD/.venv/bin/python" "$HOME/anaconda3/bin/python" python3; do
     if "$python" -I -c 'import sys; sys.path.insert(0, "backend/src"); import wangchuan_research.mac_inbox' 2>/dev/null; then
         exec "$python" -I -c 'import sys; sys.path.insert(0, "backend/src"); from wangchuan_research.mac_inbox import main; main()' "$@"
