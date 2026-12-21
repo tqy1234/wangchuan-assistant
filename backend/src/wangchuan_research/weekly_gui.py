@@ -26,8 +26,10 @@ def open_weekly(parent, store=None, *, workspace=None):
     bar = ttk.Frame(win, padding=10)
     bar.pack(fill='x')
     choice = ttk.Combobox(bar, state='readonly', width=30, values=[v[0] for v in options])
-    choice.current(next(i for i, (_, _, role) in enumerate(options) if role == selected)
-                   if any(v[2] == selected for v in options) else len(options)-1)
+    selected_device = store.collector_id if store else workspace.active_collector
+    choice.current(next((i for i, (_, device, role) in enumerate(options)
+                         if role == selected and (not selected_device or device == selected_device)),
+                        len(options) - 1))
     choice.pack(side='left')
     day = datetime.now(SHANGHAI).date()
     date_text = tk.StringVar(win, day.isoformat())
