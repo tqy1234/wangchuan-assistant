@@ -3,14 +3,15 @@ from __future__ import annotations
 
 from pathlib import Path
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 
 class ClipPanel:
-    def __init__(self, view, recorder, job, messages, *, on_analysis=None):
+    def __init__(self, view, recorder, job, messages, *, store=None, on_analysis=None):
         self.view, self.recorder = view, recorder
         self.clips = recorder.clips
         self.job, self.messages = job, messages
+        self.store = store
         self.on_analysis = on_analysis or (lambda session: None)
         card = view.section(view.clip_host, '连续 BP · 本地录制')
         view.note(card, '先开始采集，进入选人页再录制。将保存模拟器整屏原图，可能包含聊天和玩家信息。进入对决时请手动结束 BP。')
@@ -37,6 +38,8 @@ class ClipPanel:
         self.export_button.configure(command=self.export)
         self.analysis_button = view.button(actions, 'clip-analysis', '送往分析工作台')
         self.analysis_button.configure(command=self.open_analysis)
+        self.register_button = view.button(actions, 'clip-register', '登记用户与设备')
+        self.register_button.configure(command=self.register_identity)
         self.cloud = None
         self.enabled = False
         self.closed = False
@@ -46,12 +49,62 @@ class ClipPanel:
         self.retry = view.button(actions, 'clip-retry', '重试同步')
         self.retry.configure(command=self.retry_cloud, state='disabled')
         view.note(history, variable=self.cloud_status)
-        view.note(history, '开启后将自动上传本机 BP 目录中全部已结束的片段，含历史和今后录制的整屏原图。与局域网配对独立，退出后需重新开启。')
+        view.note(history, '首次登记并明确同意后会在后续启动自动恢复。首次历史上传仍需单独确认。与局域网配对独立。')
+        self._restore_cloud()
         self.update({})
+
+    def register_identity(self):
+        if self.store is None:
+            self.cloud_status.set('当前运行模式没有本地身份存储。')
+            return
+        identity = self.store.identity()
+        if identity.get('registered'):
+            self.cloud_status.set(f"已登记：{identity.get('display_name', '')} · {identity.get('device_name', '')}")
+            return
+        display = simpledialog.askstring('登记用户', '请输入显示名', parent=self.view.root)
+        if display is None:
+            return
+        device = simpledialog.askstring('登记设备', '请输入设备名', parent=self.view.root)
+        if device is None:
+            return
+        try:
+            value = self.store.register_identity(display, device)
+        except (ValueError, RuntimeError) as error:
+            self.cloud_status.set(str(error))
+            return
+        self.cloud_status.set(f"已登记：{value['display_name']} · {value['device_name']}")
+        if self.store.cloud_sync_enabled():
+            self._start_cloud()
+
+    def _new_cloud(self):
+        from .bp_cloud import CloudSync
+        kwargs = {'collector_id': self.clips.collector_id}
+        if self.store is not None:
+            kwargs['store'] = self.store
+        return CloudSync(self.clips.directory, **kwargs)
+
+    def _start_cloud(self):
+        if self.cloud is None:
+            self.cloud = self._new_cloud()
+        self.cloud.start()
+        self.enabled = True
+        self.toggle.configure(text='暂停 BP 云同步')
+        self.retry.configure(state='normal')
+
+    def _restore_cloud(self):
+        if self.store is None:
+            return
+        try:
+            if self.store.cloud_sync_enabled() and self.store.identity().get('registered'):
+                self._start_cloud()
+        except (RuntimeError, ValueError):
+            self.cloud_status.set('本地身份配置损坏，请保留数据目录')
 
     def toggle_cloud(self):
         if self.enabled:
             self.cloud.stop()
+            if self.store is not None:
+                self.store.set_cloud_paused(True)
             self.toggle.configure(text='开启 BP 云同步')
             self.cloud_status.set('已请求停止同步，保留本地片段。')
             self.retry.configure(state='disabled')
@@ -66,25 +119,35 @@ class ClipPanel:
         if not confirmed or self.closed:
             return
         try:
-            if self.cloud is None:
-                from .bp_cloud import CloudSync
-                self.cloud = CloudSync(self.clips.directory, collector_id=self.clips.collector_id)
-            self.cloud.start()
+            if self.store is not None:
+                if not self.store.identity().get('registered'):
+                    self.register_identity()
+                    if not self.store.identity().get('registered'):
+                        return
+                if self.cloud is None:
+                    self.cloud = self._new_cloud()
+                self.cloud.enable()
+                self.store.set_cloud_paused(False)
+            self._start_cloud()
         except (ImportError, ValueError, OSError, RuntimeError):
             self.cloud_status.set('未能开启 BP 云同步，请检查 COS 配置。仍可离线录制和导出。')
             return
         self.enabled = True
-        self.toggle.configure(text='停止 BP 云同步')
+        self.toggle.configure(text='暂停 BP 云同步')
         self.retry.configure(state='normal')
 
     def retry_cloud(self):
-        if self.enabled:
+        if self.enabled and self.cloud:
             self.cloud.stop()
+            join = getattr(self.cloud, 'join', None)
+            if join:
+                join(timeout=2)
             self.cloud.start()
 
     def close(self):
         self.closed = True
         self.session_box.configure(state='disabled')
+        self.register_button.configure(state='disabled')
         self.toggle.configure(state='disabled')
         self.retry.configure(state='disabled')
         if self.cloud:

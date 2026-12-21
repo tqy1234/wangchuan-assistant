@@ -118,7 +118,7 @@ class CloudSync:
         if not profile.get("registered"):
             raise RuntimeError("请先完成用户与设备登记")
         remote = CosObjects.from_env()
-        fingerprint = sha256(f"{remote.bucket}|{remote.region}".encode("utf-8")).hexdigest()
+        fingerprint = sha256(f"{remote.bucket}|{remote.region}|{remote._id}".encode("utf-8")).hexdigest()
         self.store.set_cloud_sync(True, region=remote.region, bucket=remote.bucket,
                                   credential_fingerprint=f"sha256:{fingerprint}")
         return remote
@@ -128,14 +128,21 @@ class CloudSync:
             return self._status
 
     def start(self):
+        previous = None
         with self._lock:
-            if not self._event.is_set():
+            if self._thread is not None and self._thread.is_alive() and not self._event.is_set():
                 return
-            self._event = threading.Event()
+            previous = self._thread if self._thread is not None and self._thread.is_alive() else None
+        if previous is not None:
+            previous.join(2)
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            event = threading.Event()
+            self._event = event
             self._status = "正在检查云同步配置"
-            if self._thread is None:
-                self._thread = threading.Thread(target=self._run, name="bp-cloud", daemon=True)
-                self._thread.start()
+            self._thread = threading.Thread(target=self._run, args=(event,), name="bp-cloud", daemon=True)
+            self._thread.start()
 
     def stop(self):
         with self._lock:
@@ -157,14 +164,14 @@ class CloudSync:
             if event is self._event and not event.is_set():
                 self._status = status
 
-    def _run(self):
+    def _run(self, event):
         while True:
-            with self._lock:
-                event = self._event
-                if event.is_set():
-                    self._thread = None
-                    self._status = "云同步已停止"
-                    return
+            if event.is_set():
+                with self._lock:
+                    if self._event is event:
+                        self._thread = None
+                        self._status = "云同步已停止"
+                return
             if self.store is not None:
                 try:
                     profile = self.store.identity()

@@ -118,6 +118,7 @@ def _finish(context, request, summary, version, **extras):
     context['context_sha256'] = digest(context)
     return dict(context=context, context_sha256=context['context_sha256'], request=request,
                 version=version, demo=context['demo'], summary='\n'.join(summary),
+                missing=list(context.get('missing', [])),
                 ready=version['status'] == 'verified' and bool(context['facts']), **extras)
 
 
@@ -201,9 +202,9 @@ class Coach:
             if len(names) != 5:
                 missing.append(label + '阵容')
         lines.append('本局 Ban ' + ('、'.join(target['bans']) or '待核') + ' · 手序' + target['order'])
-        if not target['bans']:
+        if not target.get('ban_reviewed', bool(target['bans'])):
             missing.append('Ban 及作用侧')
-        if target['order'] != '已核对':
+        if target['order'] != '已核对' or not target.get('pick_reviewed', target['order'] == '已核对'):
             missing.append('可靠逐手记录')
         if target['result'] == 'unknown':
             missing.append('胜负')
@@ -281,7 +282,7 @@ class Coach:
                    start=interval.get('first_captured_at'), end=interval.get('last_captured_at'),
                    confirmed_at=_instant(proof.get('confirmed_at')),
                    side=side, mode=read('mode'), confirmed=bool(proof), server=proof.get('server'), proposals=[], unmapped=[],
-                   bans=[], order='未知', frames={}, ids={})
+                   bans=[], order='未知', frames={}, ids={}, ban_reviewed=False, pick_reviewed=False)
         roles = {'left': 'left', 'right': 'right'} if not side else {
             side: 'our', 'left' if side == 'right' else 'right': 'opponent'}
         labels = {'our': '我方', 'opponent': '对方', 'left': '左侧', 'right': '右侧', 'both': '双方'}
@@ -316,9 +317,17 @@ class Coach:
                 if name:
                     row['bans'].append(f'{labels[role]}禁用{name}（作用于{scope}）')
             picks.extend(read('pick_' + screen) or [])
+        raw_fields = self.workspace.cases.get(case_id)['raw_record'].get('fields', {})
+        row['ban_reviewed'] = all(raw_fields.get('ban_' + screen, {}).get('status') == 'confirmed'
+                                  for screen in ('left', 'right'))
+        row['pick_reviewed'] = all(raw_fields.get('pick_' + screen, {}).get('status') == 'confirmed'
+                                   for screen in ('left', 'right'))
         if picks:
-            row['order'] = ('已核对' if all(p.get('order_status') == 'confirmed' and p.get('pick_no')
-                                         for p in picks) else '提案或部分手序待核')
+            row['order'] = ('已核对' if row['pick_reviewed'] and len(picks) >= 5
+                            and all(p.get('order_status') == 'confirmed' and p.get('pick_no') for p in picks)
+                            else '提案或部分手序待核')
+        elif row['pick_reviewed']:
+            row['order'] = '已核对'
         return row
 
     def draft(self, *, server='国服', mode='target', side='left', actor='our', stage='pick',

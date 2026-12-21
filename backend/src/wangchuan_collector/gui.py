@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import hashlib
 from pathlib import Path
 import queue
 import subprocess
@@ -172,7 +173,27 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
     if not keyframes:
         view.retention_box.configure(command=retention)
 
-    clips = ClipPanel(view, recorder, job, messages) if hasattr(recorder, 'clips') else None
+    def send_clip_to_analysis(session):
+        if research is None:
+            messages.put(('notice', '分析工作台未启用，请在 Mac 端导入后再分析。'))
+            return
+        try:
+            manifest = recorder.clips.directory / session['session_id'] / 'manifest.json'
+            digest = hashlib.sha256(manifest.read_bytes()).hexdigest() if manifest.is_file() else None
+            entry = research.register_bp_clip(
+                session['session_id'], frame_count=session['frames'],
+                manifest_sha256=digest, collector_id=store.collector_id)
+        except (OSError, ValueError, RuntimeError):
+            messages.put(('notice', '片段未登记到分析工作台，原始采集数据已保留。'))
+            return
+        view.show('coach')
+        if trial is not None:
+            trial.open_clip(entry)
+        messages.put(('notice', f"BP 片段已进入分析待办，当前状态为 {entry['status']}。请先审核版本和字段。"))
+
+    clips = (ClipPanel(view, recorder, job, messages, store=store,
+                       on_analysis=send_clip_to_analysis)
+             if hasattr(recorder, 'clips') else None)
     replay_panel = None
     if replay:
         from .replay_gui import ReplayPanel

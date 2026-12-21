@@ -47,7 +47,7 @@ def _image(cache, objects, digest, remaining):
     return data
 
 
-def _pull(cache, objects, receiver, key):
+def _pull(cache, objects, receiver, key, analysis_workspace=None):
     collector, session = key.removeprefix(MANIFESTS).removesuffix('.json').split('/')
     if key != f'{MANIFESTS}{UUID(collector)}/{UUID(session)}.json':
         raise ValueError('清单路径无效')
@@ -79,11 +79,18 @@ def _pull(cache, objects, receiver, key):
                 or any(type(ack.get(field)) is not int or ack[field] != manifest.expected_frames
                        for field in ('expected_frames', 'imported_frames'))):
             raise ValueError('未收到导入确认')
+    if analysis_workspace is not None:
+        analysis_workspace.register_bp_clip(
+            session,
+            frame_count=manifest.expected_frames,
+            manifest_sha256=hashlib.sha256(raw).hexdigest(),
+            collector_id=collector,
+        )
     _publish(receipt, identity)
     return 'imported'
 
 
-def pull_once(cache_directory, objects, receiver):
+def pull_once(cache_directory, objects, receiver, analysis_workspace=None):
     """Process all published clips, isolating failures to their own manifests."""
     cache = Path(cache_directory)
     for directory in (cache, cache / 'receipts', cache / 'images'):
@@ -93,7 +100,7 @@ def pull_once(cache_directory, objects, receiver):
     counts = dict(imported=0, skipped=0, failed=0)
     for key in objects.list_keys(MANIFESTS):
         try:
-            outcome = _pull(cache, objects, receiver, key)
+            outcome = _pull(cache, objects, receiver, key, analysis_workspace)
         except Exception:
             outcome = 'failed'
         counts[outcome] += 1
@@ -146,10 +153,17 @@ def main(argv=None):
     from wangchuan_collector.bp_cloud import CosObjects
 
     delay = 30
+    analysis_workspace = None
     try:
+        try:
+            from wangchuan_research.workspace import ResearchWorkspace
+            analysis_workspace = ResearchWorkspace(Settings().data_dir / 'research')
+        except Exception:
+            analysis_workspace = None
         while True:
             try:
-                result = pull_once(Settings().data_dir / 'bp-sync', CosObjects.from_env(), LocalReceiver())
+                result = pull_once(Settings().data_dir / 'bp-sync', CosObjects.from_env(), LocalReceiver(),
+                                   analysis_workspace)
                 failed = bool(result['failed'])
                 print('BP 片段：导入 {imported}，跳过 {skipped}，失败 {failed}。'.format(**result), flush=True)
                 if failed:
@@ -164,6 +178,9 @@ def main(argv=None):
             time.sleep(delay)
     except KeyboardInterrupt:
         return 0
+    finally:
+        if analysis_workspace is not None:
+            analysis_workspace.close()
 
 
 if __name__ == '__main__':

@@ -112,21 +112,22 @@ class ResearchWorkspace:
             raise ValueError('案例修订已变化，请重新核对')
         preview = Coach(self).preview(case_id, include_history=True)
         missing = list(preview.get('missing', []))
-        if not preview['ready'] and 'reviewed_fields' not in missing:
+        complete = preview['ready'] and not missing
+        if not complete and 'reviewed_fields' not in missing:
             missing.append('reviewed_fields')
         entry.update(case_id=case_id, case_revision=expected_revision,
-                     missing=[] if preview['ready'] else missing,
+                     missing=[] if complete else missing,
                      battle_version_id=preview.get('version', {}).get('version_id'))
-        entry['status'] = 'ready' if preview['ready'] else 'needs_review'
-        if preview['ready']:
+        entry['status'] = 'ready' if complete else 'needs_review'
+        if complete:
             entry['context_sha256'] = preview['context_sha256']
         else:
             entry.pop('context_sha256', None)
         self._set('bp-analysis:' + str(session_id), entry)
         return deepcopy(entry)
 
-    def analyze_bp_clip(self, session_id, *, endpoint='', model='', api_key='', demo_case_id=None):
-        """Run the existing Coach contract for a bound clip, or a synthetic demo.
+    def analyze_bp_clip(self, session_id, *, endpoint='', model='', api_key=''):
+        """Run the existing Coach contract for a bound, reviewed clip.
 
         The returned trace deliberately keeps model timing and input/version
         fingerprints separate from the offline fact summary. No image is sent.
@@ -134,21 +135,27 @@ class ResearchWorkspace:
         from .coach import Coach
         entry = self._bp_entry(session_id)
         coach = Coach(self)
-        if demo_case_id is not None:
-            preview = coach.preview(demo_case_id, include_history=True)
-        else:
-            if entry.get('status') != 'ready' or not entry.get('case_id'):
-                raise ValueError('请先审核字段、版本和证据，再开始分析')
-            preview = coach.preview(entry['case_id'], include_history=True)
-            if not preview['ready'] or preview['context_sha256'] != entry.get('context_sha256'):
-                raise ValueError('案例或版本已变化，请重新绑定 BP 片段')
+        if entry.get('status') != 'ready' or not entry.get('case_id'):
+            raise ValueError('请先审核字段、版本和证据，再开始分析')
+        preview = coach.preview(entry['case_id'], include_history=True)
+        if not preview['ready'] or preview['context_sha256'] != entry.get('context_sha256'):
+            raise ValueError('案例或版本已变化，请重新绑定 BP 片段')
+        started_at = datetime.now(timezone.utc).isoformat()
         result = coach.run(preview, endpoint=endpoint, model=model, api_key=api_key)
+        finished_at = datetime.now(timezone.utc).isoformat()
         candidates = list(result.get('candidates') or [])[:3]
         citations = []
         for candidate in candidates:
             citations.append({key: candidate.get(key, []) for key in ('fact_ids', 'comparison_ids')})
         trace = dict(status='complete' if result.get('model_used') else 'offline',
-                     model_used=bool(result.get('model_used')), request_version=preview.get('version', {}).get('version_id'),
+                     model_used=bool(result.get('model_used')), cached=bool(result.get('cached')),
+                     request_started_at=started_at, response_arrived_at=result.get('arrived_at'),
+                     recorded_at=finished_at, model_id=result.get('model') or 'offline-facts-v1',
+                     rules_fingerprint=digest(['coach', preview['context'].get('prompt_version'),
+                                               preview['context'].get('rule'), preview['context'].get('purpose')]),
+                     validation_status='validated', adoption_status='unreviewed', post_match_result=None,
+                     request_version=preview.get('version', {}).get('version_id'),
+                     context_sha256=preview['context_sha256'],
                      input_fingerprint=preview['context_sha256'], response_ms=result.get('response_ms'),
                      candidates=candidates, citations=citations, claims=result.get('claims', []),
                      summary=result.get('summary', ''), actual_choice=None, result=None,
@@ -157,6 +164,31 @@ class ResearchWorkspace:
                      battle_version_id=trace['request_version'], context_sha256=trace['input_fingerprint'])
         self._set('bp-analysis:' + str(session_id), entry)
         return deepcopy(trace | {'session_id': session_id})
+
+    def record_bp_clip_feedback(self, session_id, *, adopted=None, actual_choice=None,
+                                post_match_result=None, reviewer='local'):
+        """Record an explicit human decision or later result without changing the analysis."""
+        if adopted not in (None, True, False):
+            raise ValueError('采纳状态无效')
+        if actual_choice is not None and (not isinstance(actual_choice, str) or not actual_choice.strip()):
+            raise ValueError('实际选择无效')
+        if post_match_result not in (None, 'win', 'loss', 'unknown'):
+            raise ValueError('补录赛果无效')
+        entry = self._bp_entry(session_id)
+        analysis = entry.get('analysis')
+        if not isinstance(analysis, dict):
+            raise ValueError('请先完成分析')
+        if not isinstance(reviewer, str) or not reviewer.strip() or len(reviewer) > 128:
+            raise ValueError('复核人无效')
+        analysis.update(adoption_status='adopted' if adopted is True else
+                        'rejected' if adopted is False else 'unreviewed',
+                        actual_choice=actual_choice.strip() if actual_choice else None,
+                        post_match_result=post_match_result,
+                        feedback_recorded_at=datetime.now(timezone.utc).isoformat(),
+                        feedback_reviewer=reviewer.strip())
+        entry['analysis'] = analysis
+        self._set('bp-analysis:' + str(session_id), entry)
+        return deepcopy(analysis)
 
     def _task(self, kind, parameters, work, *, cached=False):
         key = digest([kind, parameters]) if cached else uuid4().hex

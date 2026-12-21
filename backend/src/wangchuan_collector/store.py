@@ -8,6 +8,7 @@ import sqlite3
 import tempfile
 import threading
 import zipfile
+import ctypes
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -86,6 +87,44 @@ def instance_lock(directory: Path):
                 msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
             else:
                 fcntl.flock(stream, fcntl.LOCK_UN)
+
+
+def _windows_blob(data: bytes):
+    class DataBlob(ctypes.Structure):
+        _fields_ = [("cbData", ctypes.c_uint32), ("pbData", ctypes.POINTER(ctypes.c_ubyte))]
+
+    buffer = (ctypes.c_ubyte * len(data)).from_buffer_copy(data)
+    return DataBlob(len(data), buffer), DataBlob
+
+
+def _windows_protect(data: bytes) -> bytes:
+    if not data:
+        raise ValueError("身份配置不能为空")
+    blob, DataBlob = _windows_blob(data)
+    output = DataBlob()
+    crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    if not crypt32.CryptProtectData(ctypes.byref(blob), None, None, None, None, 0, ctypes.byref(output)):
+        raise OSError(ctypes.get_last_error(), "Windows 身份配置保护失败")
+    try:
+        return ctypes.string_at(output.pbData, output.cbData)
+    finally:
+        kernel32.LocalFree(output.pbData)
+
+
+def _windows_unprotect(data: bytes) -> bytes:
+    if not data:
+        raise ValueError("身份配置不能为空")
+    blob, DataBlob = _windows_blob(data)
+    output = DataBlob()
+    crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    if not crypt32.CryptUnprotectData(ctypes.byref(blob), None, None, None, None, 0, ctypes.byref(output)):
+        raise OSError(ctypes.get_last_error(), "Windows 身份配置解密失败")
+    try:
+        return ctypes.string_at(output.pbData, output.cbData)
+    finally:
+        kernel32.LocalFree(output.pbData)
 
 
 class Store:
@@ -182,36 +221,77 @@ class Store:
             path = self.directory / "config.json"
             return json.loads(path.read_text("utf-8")) if path.exists() else {}
 
+    def _identity_path(self) -> Path:
+        return self.directory / ("identity.dpapi" if os.name == "nt" else "identity.json")
+
+    @staticmethod
+    def _protect_identity(data: bytes) -> bytes:
+        if os.name != "nt":
+            return data
+        return _windows_protect(data)
+
+    @staticmethod
+    def _unprotect_identity(data: bytes) -> bytes:
+        if os.name != "nt":
+            return data
+        return _windows_unprotect(data)
+
+    def _decode_identity(self, path: Path, *, protected: bool) -> dict:
+        try:
+            raw = path.read_bytes()
+            if protected:
+                raw = self._unprotect_identity(raw)
+            value = json.loads(raw.decode("utf-8"))
+        except (OSError, ValueError, TypeError, UnicodeError):
+            raise RuntimeError("本地身份配置损坏，请保留数据目录") from None
+        if (not isinstance(value, dict) or value.get("collector_id") != self.collector_id
+                or value.get("device_id") != self.collector_id
+                or value.get("registered") is not True):
+            raise RuntimeError("本地身份配置与采集器不一致")
+        return value
+
     def identity(self) -> dict:
         """Return the non-secret local user/device profile, if registered."""
         with self.lock:
-            path = self.directory / "identity.json"
-            if not path.exists():
-                return {"registered": False, "collector_id": self.collector_id,
-                        "device_id": self.collector_id}
-            try:
-                value = json.loads(path.read_text("utf-8"))
-            except (OSError, ValueError, TypeError):
-                raise RuntimeError("本地身份配置损坏，请保留数据目录") from None
-            if (not isinstance(value, dict) or value.get("collector_id") != self.collector_id
-                    or value.get("device_id") != self.collector_id
-                    or value.get("registered") is not True):
-                raise RuntimeError("本地身份配置与采集器不一致")
-            return value
+            protected = self._identity_path()
+            legacy = self.directory / "identity.json"
+            if protected.exists():
+                return self._decode_identity(protected, protected=os.name == "nt")
+            if os.name == "nt" and legacy.exists():
+                # Read an old pre-DPAPI file once, then publish the protected copy.
+                value = self._decode_identity(legacy, protected=False)
+                self._write_identity(value)
+                try:
+                    legacy.unlink()
+                except OSError:
+                    pass
+                return value
+            return {"registered": False, "collector_id": self.collector_id,
+                    "device_id": self.collector_id}
+
+    def _write_identity(self, value: dict) -> None:
+        path = self._identity_path()
+        raw = json.dumps(value, ensure_ascii=False, sort_keys=True).encode("utf-8")
+        atomic_write(path, self._protect_identity(raw))
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
 
     def register_identity(self, display_name: str, device_name: str) -> dict:
         """Persist a stable user/device identity without accepting credentials."""
         display_name = _identity_name(display_name, "显示名")
         device_name = _identity_name(device_name, "设备名")
         with self.lock:
-            path = self.directory / "identity.json"
-            if path.exists():
+            path = self._identity_path()
+            legacy = self.directory / "identity.json"
+            if path.exists() or (os.name == "nt" and legacy.exists()):
                 current = self.identity()
                 if (current.get("display_name"), current.get("device_name")) != (display_name, device_name):
                     raise RuntimeError("设备已登记，不能重复更改身份")
                 return current
             value = {
-                "schema_version": 1,
+                "schema_version": 2,
                 "registered": True,
                 "user_id": str(uuid4()),
                 "collector_id": self.collector_id,
@@ -220,11 +300,7 @@ class Store:
                 "device_name": device_name,
                 "registered_at": utc_now(),
             }
-            atomic_write(path, json.dumps(value, ensure_ascii=False, sort_keys=True).encode("utf-8"))
-            try:
-                os.chmod(path, 0o600)
-            except OSError:
-                pass
+            self._write_identity(value)
             return value
 
     def cloud_sync_state(self) -> dict:

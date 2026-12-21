@@ -42,10 +42,25 @@ class FieldReviewForm:
                 value=tk.StringVar(host);entry=ttk.Entry(row,textvariable=value,width=34)
                 entry.pack(side='left',fill='x',expand=True);self.widgets.append(entry);variables.append(value)
             self.names[side]=variables
+        self.bans = {}
+        self.picks = {}
+        for side, label in (('left', '屏幕左侧'), ('right', '屏幕右侧')):
+            row = ttk.Frame(host); row.pack(fill='x', pady=3)
+            ttk.Label(row, text=f'{label} Ban（逗号分隔）', width=20).pack(side='left')
+            value = tk.StringVar(host)
+            entry = ttk.Entry(row, textvariable=value, width=48)
+            entry.pack(side='left', fill='x', expand=True)
+            self.widgets.append(entry); self.bans[side] = value
+            row = ttk.Frame(host); row.pack(fill='x', pady=3)
+            ttk.Label(row, text=f'{label} 逐手（逗号分隔）', width=20).pack(side='left')
+            value = tk.StringVar(host)
+            entry = ttk.Entry(row, textvariable=value, width=48)
+            entry.pack(side='left', fill='x', expand=True)
+            self.widgets.append(entry); self.picks[side] = value
         row=ttk.Frame(host);row.pack(fill='x',pady=10)
         ttk.Label(row,text='审核人',width=16).pack(side='left')
         entry=ttk.Entry(row,textvariable=reviewer);entry.pack(side='left');self.widgets.append(entry)
-        ttk.Label(host,text='空名字保留未知。保存只确认本次填写内容，不补Ban/手次/边界；无图时属于人工声明，规范名士ID缺失仍待映射。',wraplength=650).pack(anchor='w')
+        ttk.Label(host,text='Ban 和逐手均按当前手工填写保存。Ban 为空表示已核对为无 Ban，逐手按实际顺序填写。无图时属于人工声明，规范名士ID缺失仍待映射。',wraplength=650).pack(anchor='w')
         self.set_busy(False)
 
     def load(self, detail):
@@ -72,6 +87,10 @@ class FieldReviewForm:
                 for index,var in enumerate(variables):
                     value=values[index] if index<len(values) and isinstance(values[index],dict) else {}
                     var.set(value.get('name') or '')
+                for key, target in ((f'ban_{side}', self.bans[side]), (f'pick_{side}', self.picks[side])):
+                    field = fields.get(key, {})
+                    values = field.get('value') if field.get('status') == 'confirmed' else []
+                    target.set(','.join(v.get('name', '') for v in values if isinstance(v, dict)))
             self.baseline = self._values()
         conflicts = case.get('metadata', {}).get('source_conflicts', [])
         status='有待核对读图提案' if self.proposal and not self.proposal.get('stale') else '暂无当前有效读图提案'
@@ -99,6 +118,13 @@ class FieldReviewForm:
     def _values(self):
         out={key:[v.get().strip() or None for v in variables] for key,variables in self.names.items()}
         out={'lineup_'+k:v for k,v in out.items()}
+        for side in ('left', 'right'):
+            out['ban_' + side] = [{'name': n.strip(),
+                                   'blocked_for': 'opponent' if side == 'left' else 'our'}
+                                  for n in self.bans[side].get().split(',') if n.strip()]
+            out['pick_' + side] = [{'name': n.strip(), 'pick_no': index}
+                                   for index, n in enumerate(self.picks[side].get().split(','), 1)
+                                   if n.strip()]
         out.update(our_screen_side=None if self.side.get()=='unknown' else self.side.get(),
                    mode=None if self.mode.get()=='unknown' else self.mode.get(),
                    result=None if self.result.get()=='unknown' else self.result.get())

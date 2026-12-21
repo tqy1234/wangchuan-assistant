@@ -84,6 +84,24 @@ def test_recorded_clip_round_trips_through_cloud_to_mac(client, tmp_path, png):
     assert client.get('/api/health').json()['counts']['evidence'] == 1
 
 
+def test_pull_registers_imported_clip_in_research_inbox(client, tmp_path, png):
+    from wangchuan_research.workspace import ResearchWorkspace
+
+    bucket = Bucket()
+    bucket.publish(png, png)
+    research = ResearchWorkspace(tmp_path / 'research')
+    try:
+        result = pull_once(tmp_path / 'cache', bucket, client.app.state.collector_receiver, research)
+        assert result == dict(imported=1, skipped=0, failed=0)
+        [entry] = research.list_bp_analysis_entries()
+        assert entry['session_id']
+        assert entry['frame_count'] == 2
+        assert entry['status'] == 'needs_review'
+        assert entry['manifest_sha256']
+    finally:
+        research.close()
+
+
 def test_duplicate_samples_survive_import_and_restart(client, tmp_path, png):
     bucket = Bucket()
     bucket.publish(png, png)

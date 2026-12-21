@@ -56,7 +56,9 @@ class TrialPanel:
         self.online_ticket = None
         self.closed = False
         self.preview = None
+        self.pending_clip = None
         self.status = tk.StringVar(parent)
+        self.clip_status = tk.StringVar(parent)
         self.history = tk.BooleanVar(parent)
         self.score = tk.StringVar(parent)
         self.outcome = tk.StringVar(parent, '胜')
@@ -97,6 +99,8 @@ class TrialPanel:
         self.summary, self.payload = _text(evidence, 10), _text(context, 10)
         ttk.Label(self.body, textvariable=self.status, style='Note.TLabel',
                   wraplength=490).pack(anchor='w', pady=6)
+        ttk.Label(self.body, textvariable=self.clip_status, style='Note.TLabel',
+                  wraplength=490).pack(anchor='w', pady=2)
         self.endpoint, self.model, self.key = [tk.StringVar(parent) for _ in range(3)]
         _label(_row(self.body), '全部留空可离线查看。远程请用 HTTPS，本机可用 HTTP。')
         row = _row(self.body)
@@ -119,6 +123,13 @@ class TrialPanel:
         self.outcome.trace_add('write', self.invalidate)
         self.timer = parent.after(50, self._poll)
         self._preview()
+
+    def open_clip(self, entry):
+        self.pending_clip = dict(entry)
+        self.mine.set(True)
+        self.clip_status.set(
+            f"待分析片段 {entry.get('session_id', '')[:8]} · {entry.get('frame_count', 0)} 帧。请先选择并核对对应案例。")
+        self._source()
 
     def _review_inputs(self, navigate):
         row = _row(self.review)
@@ -354,6 +365,17 @@ class TrialPanel:
         _put(self.payload, json.dumps(preview['context'], ensure_ascii=False, indent=2))
         self.details.select(0)
         self.status.set('本地预览，尚未发送。' if preview['ready'] else '仅查看事实，请先补齐待核项。')
+        if self.pending_clip and not preview.get('demo') and self.cases and self.case.current() >= 0:
+            case = self.cases[self.case.current()]
+            try:
+                bound = self.workspace.bind_bp_clip(
+                    self.pending_clip['session_id'], case['case_id'], expected_revision=case['revision'])
+                self.clip_status.set(
+                    '片段已绑定当前审核案例，可离线查看或发送模型。'
+                    if bound['status'] == 'ready'
+                    else '片段已登记，但还缺少版本或字段审核。')
+            except (ValueError, KeyError):
+                self.clip_status.set('片段尚未绑定，请先完成版本和字段审核。')
         if preview['ready'] and self.online_ticket is None:
             self.send.configure(state='normal')
 
@@ -371,8 +393,13 @@ class TrialPanel:
         _put(self.output, '')
 
         def run():
-            result = coach.run(preview, endpoint=endpoint, model=model, api_key=key)
-            coach.revalidate(preview)
+            if self.pending_clip:
+                result = self.workspace.analyze_bp_clip(
+                    self.pending_clip['session_id'], endpoint=endpoint, model=model, api_key=key)
+                result.setdefault('cached', False)
+            else:
+                result = coach.run(preview, endpoint=endpoint, model=model, api_key=key)
+                coach.revalidate(preview)
             return result
 
         self._submit(run, self._display, online=bool(endpoint or model or key))

@@ -28,7 +28,8 @@ def field_value(raw, key):
     if key.startswith('lineup_') and isinstance(value, list): return [v.get('name') for v in value]
     return value
 
-ALLOWED = {'our_screen_side', 'mode', 'result', 'lineup_left', 'lineup_right'}
+ALLOWED = {'our_screen_side', 'mode', 'result', 'lineup_left', 'lineup_right',
+           'ban_left', 'ban_right', 'pick_left', 'pick_right'}
 
 
 def install(db):
@@ -133,6 +134,41 @@ def validate_changes(raw, changes):
                         'slot_index': index, 'status': 'confirmed' if text else 'unknown',
                         'origin': 'human_reported', 'source': None})
             out[name] = members
+        if name.startswith('ban_'):
+            if not isinstance(value, list) or len(value) > 8:
+                raise ValueError('invalid ban list')
+            items = []
+            for index, item in enumerate(value):
+                if isinstance(item, str):
+                    text = item.strip()
+                    if not text or len(text) > 50:
+                        raise ValueError('invalid ban name')
+                    item = {'name': text, 'blocked_for': 'opponent' if name.endswith('left') else 'our'}
+                if not isinstance(item, dict) or not isinstance(item.get('name'), str):
+                    raise ValueError('invalid ban entry')
+                text = item['name'].strip()
+                blocked = item.get('blocked_for') or ('opponent' if name.endswith('left') else 'our')
+                if not text or len(text) > 50 or blocked not in ('our', 'opponent', 'left', 'right'):
+                    raise ValueError('invalid ban entry')
+                items.append({'name': text, 'blocked_for': blocked, 'status': 'confirmed',
+                              'slot_index': index, 'origin': 'human_review'})
+            out[name] = items
+        if name.startswith('pick_'):
+            if not isinstance(value, list) or len(value) > 10:
+                raise ValueError('invalid pick list')
+            items = []
+            for index, item in enumerate(value, 1):
+                if isinstance(item, str):
+                    item = {'name': item, 'pick_no': index}
+                if not isinstance(item, dict) or not isinstance(item.get('name'), str):
+                    raise ValueError('invalid pick entry')
+                text = item['name'].strip()
+                pick_no = item.get('pick_no', index)
+                if not text or len(text) > 50 or type(pick_no) is not int or not 1 <= pick_no <= 10:
+                    raise ValueError('invalid pick entry')
+                items.append({'name': text, 'pick_no': pick_no, 'order_status': 'confirmed',
+                              'slot_index': index - 1, 'origin': 'human_review'})
+            out[name] = items
     return out
 
 
