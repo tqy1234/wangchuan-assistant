@@ -181,7 +181,7 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
     def show_practice():
         from wangchuan_research.six_practice_gui import open_practice
         role = store.current_role()
-        pool = trial.draft_inputs()['pool'] if role and trial and not trial.sandbox.get() else ()
+        pool = trial.practice_pool() if role and trial else ()
         open_practice(root, role_id=role['role_id'] if role else '', pool=pool)
 
     if research is not None:
@@ -413,6 +413,8 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
             if getattr(research, 'directory', None) is not None:
                 from wangchuan_research.trial_gui import TrialPanel
                 trial = TrialPanel(view.pages['coach'].body, research, job, view.show, recorder=recorder)
+                if role := store.current_role():
+                    trial.switch_role(role, collector_id=store.collector_id)
                 view.coach_visibility = trial.set_visible
         monitor_thread = threading.Thread(target=monitor, name='collector-status', daemon=True)
         monitor_thread.start()

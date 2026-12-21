@@ -104,15 +104,17 @@ class LiveReplayTest(unittest.TestCase):
             trial = TrialPanel(page.body, self.workspace, lambda _, work: jobs.submit(work),
                                lambda _: None, recorder=recorder)
             try:
+                trial.switch_role(dict(role_id='one', server='国服'), collector_id=self.store.collector_id)
                 trial.tabs.select(3)
                 trial.live.pool.set('李白、刘禹锡、刘邦')
                 self.root.update()
-                self.replay(row, trial.live, recorder)
+                self.replay(row, trial, recorder)
             finally:
                 trial.close()
                 page.destroy()
 
-    def replay(self, row, panel, recorder):
+    def replay(self, row, trial, recorder):
+        panel = trial.live
         expected = row['expected']
         device = recorder.adb = ReplayDevice(self.image, expected == 'unrecognized')
         recorder.start('synthetic')
@@ -164,6 +166,10 @@ class LiveReplayTest(unittest.TestCase):
                     self.assertIn('1 胜', panel.summary.get())
                     self.assertNotIn('刘禹锡', panel.summary.get())
                     self.assertNotIn('李白', panel.summary.get())
+                    trial.switch_role(dict(role_id='two', server='二区'), collector_id=self.store.collector_id)
+                    self.assertFalse(panel.headline.get() or panel.summary.get() or panel.observation.get())
+                    self.assertTrue(panel.send.instate(['disabled']))
+                    self.assertFalse(panel.pool.get())
                 else:
                     self.assertEqual(panel.headline.get(), '暂无排序')
                     self.assertIn('暂停比较' if expected == 'blocked' else '同版证据不足', panel.summary.get())
@@ -184,8 +190,12 @@ class LiveReplayTest(unittest.TestCase):
         for side, names in [('left', ['李白', '刘邦', '王昭君', '武则天', '勾践']),
                             ('right', ['杜甫', '苏轼', '嬴政', '韩非', '项羽'])]:
             fields['lineup_' + side] = confirmed([dict(name=n, status='manual') for n in names])
+            fields['pick_' + side] = confirmed([dict(name=name, pick_no=i, order_status='confirmed')
+                                                  for i, name in enumerate(names, 1)])
+            fields['ban_' + side] = confirmed([])
         when = '2025-10-01T12:00:00+08:00'
         row = dict(batch_id='test', match_id='win', revision=1, fields=fields, our_screen_side='left',
+                   collector_id=self.store.collector_id, role_id='one', draft_mode='five_of_five',
                    observed_interval=dict(first_captured_at=when, last_captured_at=when))
         self.workspace.cases.import_records(dict(kind='match-records', schema_version=1, batch_id='test',
                                                 revision=1, records=[row]), 'a' * 64)
