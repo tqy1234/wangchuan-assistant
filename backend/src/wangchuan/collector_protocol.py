@@ -95,6 +95,15 @@ class FinishRequest(ProtocolModel):
 
 
 class BundleManifest(ProtocolModel):
+    role_id: str | None = None
+
+    @field_validator('role_id')
+    @classmethod
+    def opaque_role(cls, value):
+        if value is None or str(UUID(value)) != value or UUID(value).version != 4:
+            raise ValueError('role_id must be a random UUID')
+        return value
+
     kind: Literal['wangchuan-capture-bundle']
     schema_version: Literal[1]
     collector_id: str

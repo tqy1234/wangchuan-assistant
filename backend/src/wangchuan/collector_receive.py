@@ -221,7 +221,7 @@ class CollectorReceiver:
         self._authorize(token, metadata.collector_id)
         return self._receive(metadata, raw, token=token)
 
-    def _ensure_session(self, session, collector_id, remote_id, started_at):
+    def _ensure_session(self, session, collector_id, remote_id, started_at, role_id=None):
         local_id = _local_id('session', collector_id, remote_id)
         mapping = session.get(CollectorSession, local_id)
         row = session.get(CaptureSession, local_id)
@@ -232,7 +232,7 @@ class CollectorReceiver:
                     'error': None, 'message': '正在接收远端截图；页面与对局组待核对。',
                     'last_observed_at': None, 'last_saved_at': None, 'gaps': [],
                     'source_kind': 'collector', 'grouping_version': 'collector_sequence_v1',
-                    'collector_id': collector_id, 'remote_session_id': remote_id}
+                    'collector_id': collector_id, 'remote_session_id': remote_id, 'role_id': role_id}
             row = CaptureSession(id=local_id, device_id=collector_id, status='receiving',
                                  started_at=started_at, ended_at=None, data_json=_json(data))
             session.add(row)
@@ -242,9 +242,11 @@ class CollectorReceiver:
             session.flush()
         elif row is None or (started_at is not None and row.started_at != started_at):
             raise WorkflowProblem('同一远端会话的开始时间冲突', 409)
+        if json.loads(row.data_json).get('role_id') != role_id:
+            raise WorkflowProblem('同一远端会话的角色冲突', 409)
         return row, mapping
 
-    def _receive(self, metadata, raw, *, token=None):
+    def _receive(self, metadata, raw, *, token=None, role_id=None):
         if not isinstance(raw, bytes) or len(raw) > MAX_IMAGE_BYTES:
             raise WorkflowProblem('单张 PNG 不可超过 20 MiB', 413)
         digest = hashlib.sha256(raw).hexdigest()
@@ -275,7 +277,7 @@ class CollectorReceiver:
             if token is not None:
                 self._authenticate(session, token, metadata.collector_id)
             row, mapping = self._ensure_session(session, metadata.collector_id, metadata.session_id,
-                                                metadata.session_started_at)
+                                                metadata.session_started_at, role_id)
             existing = session.scalars(select(CollectorFrame).where(CollectorFrame.session_id == sid,
                 or_(CollectorFrame.remote_frame_id == metadata.frame_id,
                     CollectorFrame.sequence == metadata.sequence))).all()
@@ -369,7 +371,7 @@ class CollectorReceiver:
         return [{'frames': [f for f, _ in group], 'pages': list(dict.fromkeys(p for _, p in group))}
                 for group in groups]
 
-    def _finish(self, body, *, token=None, started_at=None):
+    def _finish(self, body, *, token=None, started_at=None, role_id=None):
         sid = _local_id('session', body.collector_id, body.session_id)
         # Build grouping from an immutable snapshot without holding the database write lock.
         with self.db.read() as session:
@@ -403,11 +405,13 @@ class CollectorReceiver:
             row = session.get(CaptureSession, sid)
             if row is None:
                 row, mapping = self._ensure_session(session, body.collector_id, body.session_id,
-                                                    started_at or body.ended_at)
+                                                    started_at or body.ended_at, role_id)
             else:
                 mapping = session.get(CollectorSession, sid)
                 if started_at is not None and row.started_at != started_at:
                     raise WorkflowProblem('同一远端会话的开始时间冲突', 409)
+            if json.loads(row.data_json).get('role_id') != role_id:
+                raise WorkflowProblem('同一远端会话的角色冲突', 409)
             if ended < datetime.fromisoformat(row.started_at) or (latest_capture and latest_capture > ended):
                 raise WorkflowProblem('结束时间早于已有截图或会话开始时间', 409)
             if row.status == 'received':
@@ -493,13 +497,14 @@ class CollectorReceiver:
                 for metadata in sorted(manifest.frames, key=lambda f: f.sequence):
                     with bundle.open(names['images/' + metadata.image_sha256 + '.png']) as source:
                         raw = source.read(MAX_IMAGE_BYTES + 1)
-                    self._receive(metadata, raw)
+                    self._receive(metadata, raw, role_id=manifest.role_id)
                     processed += 1
                 self._finish(FinishRequest(collector_id=manifest.collector_id, session_id=manifest.session_id,
                     expected_frames=manifest.expected_frames, ended_at=manifest.session_ended_at),
-                    started_at=manifest.session_started_at)
+                    started_at=manifest.session_started_at, role_id=manifest.role_id)
                 return {'stored': True, 'collector_id': manifest.collector_id, 'session_id': manifest.session_id,
-                        'expected_frames': manifest.expected_frames, 'imported_frames': processed}
+                        'expected_frames': manifest.expected_frames, 'imported_frames': processed,
+                        **({'role_id': manifest.role_id} if manifest.role_id else {})}
         except WorkflowProblem as exc:
             raise WorkflowProblem(f'离线包导入未完成（本次已处理 {processed} 帧，已接收部分保留，可重试）：{exc}', exc.status) from exc
         except (OSError, ValueError, zipfile.BadZipFile, RuntimeError, EOFError,

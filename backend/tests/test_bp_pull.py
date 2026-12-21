@@ -229,3 +229,41 @@ def test_cli_retries_without_logging_cloud_secrets(monkeypatch, tmp_path, capsys
     assert bp_pull.main(['--watch']) == 0
     assert 0 < delays[0] < delays[1]
     assert 'private credential' not in str(capsys.readouterr())
+
+
+def test_role_bundle_requires_matching_receipt_and_preserves_original_owner(client, tmp_path, png):
+    bucket = Bucket()
+    key = bucket.publish(png)
+    manifest = json.loads(bucket.objects[key])
+    owner = str(uuid4())
+    manifest['role_id'] = owner
+    bucket.objects[key] = json.dumps(manifest).encode()
+    receiver = client.app.state.collector_receiver
+
+    class WrongRole:
+        def import_bundle(self, path):
+            return {**receiver.import_bundle(path), 'role_id': str(uuid4())}
+
+    assert pull_once(tmp_path, bucket, WrongRole())['failed'] == 1
+    assert pull_once(tmp_path, bucket, receiver)['imported'] == 1
+    [session] = client.get('/api/capture/sessions').json()['items']
+    assert session['role_id'] == owner
+    manifest['role_id'] = str(uuid4())
+    bucket.objects[key] = json.dumps(manifest).encode()
+    assert pull_once(tmp_path / 'other', bucket, receiver)['failed'] == 1
+
+
+def test_role_receipt_reaches_research_queue(client, tmp_path, png):
+    from wangchuan_research.workspace import ResearchWorkspace
+
+    bucket = Bucket()
+    key = bucket.publish(png)
+    owner = str(uuid4())
+    bucket.objects[key] = json.dumps({**json.loads(bucket.objects[key]), 'role_id': owner}).encode()
+    research = ResearchWorkspace(tmp_path / 'research')
+    try:
+        assert pull_once(tmp_path, bucket, client.app.state.collector_receiver, research)['imported'] == 1
+        [clip] = research.list_bp_analysis_entries()
+        assert clip['role_id'] == owner
+    finally:
+        research.close()

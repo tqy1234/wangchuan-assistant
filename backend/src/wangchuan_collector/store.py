@@ -12,7 +12,7 @@ import ctypes
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 
 _IDENTITY_NAME_LIMIT = 64
@@ -133,6 +133,8 @@ class Store:
         self.directory.mkdir(parents=True, exist_ok=True)
         (self.directory / "images").mkdir(exist_ok=True)
         self.lock = threading.RLock()
+        self._selected_role = None
+        self._active_clips = set()
         self.exporting: list[str] = []  # Sessions whose ZIP export is reading images outside the lock.
         self.db = sqlite3.connect(self.directory / "queue.sqlite3", check_same_thread=False)
         self.db.row_factory = sqlite3.Row
@@ -141,6 +143,15 @@ class Store:
             PRAGMA synchronous=FULL;
             PRAGMA foreign_keys=ON;
             CREATE TABLE IF NOT EXISTS identity (id TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS game_roles (
+                role_id TEXT PRIMARY KEY, name TEXT NOT NULL, server TEXT NOT NULL,
+                cloud_enabled INTEGER NOT NULL, last_confirmed_at TEXT);
+            CREATE TABLE IF NOT EXISTS role_claims (
+                revision INTEGER PRIMARY KEY, session_id TEXT NOT NULL,
+                role_id TEXT REFERENCES game_roles(role_id), changed_at TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS role_claim_history ON role_claims(session_id,revision);
+            CREATE TABLE IF NOT EXISTS bp_snapshots (
+                session_id TEXT PRIMARY KEY, role_id TEXT REFERENCES game_roles(role_id), cloud_target TEXT);
             CREATE TABLE IF NOT EXISTS sessions (
                 id TEXT PRIMARY KEY, started_at TEXT NOT NULL, ended_at TEXT,
                 state TEXT NOT NULL, finish_acked INTEGER NOT NULL DEFAULT 0);
@@ -159,6 +170,8 @@ class Store:
         """)
         columns = {row[1] for row in self.db.execute("PRAGMA table_info(frames)")}
         with self.db:
+            if "role_id" not in {r[1] for r in self.db.execute("PRAGMA table_info(sessions)")}:
+                self.db.execute("ALTER TABLE sessions ADD COLUMN role_id TEXT REFERENCES game_roles(role_id)")
             # Queues created before page hints and acknowledged-image release keep working.
             if "page_hint" not in columns:
                 self.db.execute("ALTER TABLE frames ADD COLUMN page_hint TEXT NOT NULL DEFAULT 'unknown'")
@@ -303,6 +316,134 @@ class Store:
             self._write_identity(value)
             return value
 
+    def _role(self, role_id):
+        row = self.db.execute("SELECT * FROM game_roles WHERE role_id=?", (role_id,)).fetchone()
+        if not row:
+            raise ValueError("未找到游戏角色")
+        return dict(row) | {"cloud_enabled": bool(row["cloud_enabled"])}
+
+    def list_roles(self) -> list[dict]:
+        with self.lock:
+            return [dict(row) | {"cloud_enabled": bool(row["cloud_enabled"])}
+                    for row in self.db.execute("SELECT * FROM game_roles ORDER BY rowid")]
+
+    def _check_role_switch(self):
+        if self._active_clips or self.db.execute("SELECT 1 FROM sessions WHERE state='recording'").fetchone():
+            raise RuntimeError("采集中不能切换角色，请先停止采集")
+
+    def register_role(self, name, server="", *, cloud_enabled=False) -> dict:
+        name = _identity_name(name, "游戏昵称")
+        server = "" if isinstance(server, str) and not server.strip() else _identity_name(server, "区服")
+        if type(cloud_enabled) is not bool:
+            raise ValueError("云同步开关无效")
+        with self.lock, self.db:
+            self._check_role_switch()
+            role_id = str(uuid4())
+            self.db.execute("INSERT INTO game_roles VALUES (?,?,?,?,NULL)", (role_id, name, server, cloud_enabled))
+            return self._role(role_id)
+
+    def select_role(self, role_id) -> dict:
+        with self.lock:
+            self._check_role_switch()
+            self._role(role_id)
+            with self.db:
+                self.db.execute("UPDATE game_roles SET last_confirmed_at=? WHERE role_id=?", (utc_now(), role_id))
+                self.db.execute("INSERT OR REPLACE INTO settings VALUES ('last_role',?)", (role_id,))
+            self._selected_role = role_id
+            return self._role(role_id)
+
+    def current_role(self) -> dict | None:
+        with self.lock:
+            return self._role(self._selected_role) if self._selected_role else None
+
+    def last_role(self) -> dict | None:
+        with self.lock:
+            row = self.db.execute("SELECT value FROM settings WHERE key='last_role'").fetchone()
+            return self._role(row[0]) if row else None
+
+    def _capture_role(self):
+        if not self._selected_role and self.db.execute("SELECT 1 FROM game_roles LIMIT 1").fetchone():
+            raise RuntimeError("请先选择当前游戏角色")
+        return self._selected_role
+
+    def begin_clip(self, session_id):
+        with self.lock:
+            role_id = self._capture_role()
+            with self.db:
+                target = None
+                if role_id and self._role(role_id)["cloud_enabled"] and self.cloud_sync_enabled():
+                    target = self.cloud_sync_state()["credential_fingerprint"]
+                self.db.execute("INSERT INTO bp_snapshots VALUES (?,?,?)", (session_id, role_id, target))
+            self._active_clips.add(session_id)
+
+    def clip_role(self, session_id):
+        with self.lock:
+            row = self.db.execute("SELECT role_id FROM bp_snapshots WHERE session_id=?", (session_id,)).fetchone()
+            return row[0] if row else None
+
+    def end_clip(self, session_id):
+        with self.lock:
+            self._active_clips.discard(session_id)
+
+    def claim_records(self, session_ids, role_id):
+        """Append local corrections without modifying a captured identity or published bundle."""
+        from .bp_manifest import MAX_MANIFEST, parse_manifest, redirected
+
+        if isinstance(session_ids, str):
+            session_ids = [session_ids]
+        with self.lock, self.db:
+            self._check_role_switch()
+            if role_id is not None:
+                self._role(role_id)
+            for sid in dict.fromkeys(session_ids):
+                if not isinstance(sid, str) or str(UUID(sid)) != sid:
+                    raise ValueError("记录标识无效")
+                row = self.db.execute("SELECT role_id FROM sessions WHERE id=?", (sid,)).fetchone()
+                if row:
+                    original = row[0]
+                else:
+                    root = self.directory / "bp-clips"
+                    path = root / sid / "manifest.json"
+                    if (any(redirected(p) for p in (root, path.parent, path))
+                            or not path.is_file() or path.stat().st_size > MAX_MANIFEST):
+                        raise ValueError("找不到已结束的本机片段")
+                    manifest = parse_manifest(path.read_bytes(), sid)
+                    if manifest["collector_id"] != self.collector_id:
+                        raise ValueError("片段来源设备不符")
+                    original = manifest.get("role_id") or self.clip_role(sid)
+                if original:
+                    raise ValueError("采集时已有角色，不能重新认领")
+                self.db.execute("INSERT INTO role_claims(session_id,role_id,changed_at) VALUES (?,?,?)",
+                                (sid, role_id, utc_now()))
+
+    def with_claims(self, records):
+        with self.lock:
+            claims = {r[0]: r[1] for r in self.db.execute("""SELECT session_id, role_id FROM role_claims
+                      WHERE revision IN (SELECT MAX(revision) FROM role_claims GROUP BY session_id)""")}
+            result = []
+            for record in records:
+                claim = claims.get(record.get("session_id", record.get("id"))) if not record["role_id"] else None
+                result.append(dict(record, role_id=record["role_id"] or claim, role_claimed=bool(claim)))
+            return result
+
+    def set_role_cloud(self, role_id, enabled):
+        if type(enabled) is not bool:
+            raise ValueError("云同步开关无效")
+        with self.lock, self.db:
+            self._role(role_id)
+            self.db.execute("UPDATE game_roles SET cloud_enabled=? WHERE role_id=?", (enabled, role_id))
+
+    def clip_upload_allowed(self, session_id, role_id, fingerprint):
+        with self.lock:
+            state = self.cloud_sync_state()
+            if not state["enabled"] or state["paused"] or state["credential_fingerprint"] != fingerprint:
+                return False
+            if not role_id:
+                return not self.list_roles() and self.clip_role(session_id) is None
+            return bool(self.db.execute("""SELECT 1 FROM bp_snapshots b JOIN game_roles g USING(role_id)
+                WHERE b.session_id=? AND b.role_id=? AND b.cloud_target=? AND g.cloud_enabled=1""",
+                (session_id, role_id, fingerprint)).fetchone())
+
     def cloud_sync_state(self) -> dict:
         with self.lock:
             rows = {row["key"]: row["value"] for row in
@@ -317,7 +458,8 @@ class Store:
 
     def cloud_sync_enabled(self) -> bool:
         state = self.cloud_sync_state()
-        return state["enabled"] and not state["paused"]
+        roles = self.list_roles()
+        return state["enabled"] and not state["paused"] and (not roles or any(r["cloud_enabled"] for r in roles))
 
     def set_cloud_sync(self, enabled: bool, *, paused: bool = False, region: str = "",
                        bucket: str = "", credential_fingerprint: str = ""):
@@ -328,6 +470,11 @@ class Store:
             if not isinstance(value, str) or any(ord(char) < 32 for char in value) or len(value) > 256:
                 raise ValueError("云同步配置无效")
         with self.lock, self.db:
+            old = self.cloud_sync_state()
+            if old["credential_fingerprint"] and (
+                    old["region"], old["bucket"], old["credential_fingerprint"]) != (
+                    region, bucket, credential_fingerprint):
+                self.db.execute("UPDATE game_roles SET cloud_enabled=0")
             values = {
                 "cloud_enabled": "1" if enabled else "0",
                 "cloud_paused": "1" if paused else "0",
@@ -384,8 +531,8 @@ class Store:
         with self.lock, self.db:
             if self.db.execute("SELECT 1 FROM sessions WHERE state='recording'").fetchone():
                 raise RuntimeError("已有采集会话")
-            self.db.execute("INSERT INTO sessions(id,started_at,state) VALUES (?,?,'recording')",
-                            (session_id, started_at))
+            self.db.execute("INSERT INTO sessions(id,started_at,state,role_id) VALUES (?,?,'recording',?)",
+                            (session_id, started_at, self._capture_role()))
         return session_id
 
     def end_session(self, session_id: str, ended_at: str, *, interrupted=False):
@@ -526,13 +673,13 @@ class Store:
         Pins survive restarts and are distinct from temporary ZIP export protection.
         """
         with self.lock, self.db:
-            sessions = self.db.execute("SELECT * FROM sessions ORDER BY rowid").fetchall()
+            sessions = self.with_claims([dict(r) for r in self.db.execute("SELECT * FROM sessions ORDER BY rowid")])
             result = []
             for session in sessions:
                 self.db.execute("INSERT OR IGNORE INTO replay_retention VALUES (?)", (session['id'],))
                 rows = self.db.execute("SELECT * FROM frames WHERE session_id=? ORDER BY sequence",
                                        (session['id'],)).fetchall()
-                snapshot = {k: session[k] for k in ('id', 'started_at', 'ended_at', 'state')}
+                snapshot = {k: session[k] for k in ('id', 'started_at', 'ended_at', 'state', 'role_id', 'role_claimed')}
                 snapshot['collector_id'] = self.collector_id
                 result.append((snapshot,
                     [{k: row[k] for k in ('frame_id', 'session_id', 'sequence', 'captured_at',
@@ -587,9 +734,9 @@ class Store:
 
     def sessions(self) -> list[dict]:
         with self.lock:
-            return [dict(row) for row in self.db.execute("SELECT s.*, (SELECT COUNT(*) FROM frames "
+            return self.with_claims([dict(row) for row in self.db.execute("SELECT s.*, (SELECT COUNT(*) FROM frames "
                     "WHERE session_id=s.id) AS frames, (SELECT COUNT(*) FROM frames WHERE session_id=s.id "
-                    "AND released=1) AS released FROM sessions s ORDER BY s.rowid DESC")]
+                    "AND released=1) AS released FROM sessions s ORDER BY s.rowid DESC")])
 
     def export(self, session_id: str, output: Path):
         output = Path(output).resolve()

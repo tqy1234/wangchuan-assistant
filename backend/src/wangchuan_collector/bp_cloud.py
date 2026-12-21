@@ -24,7 +24,17 @@ def _read(path, limit):
     return data
 
 
-def upload_once(directory, objects, *, collector_id=None, cancelled=lambda: False):
+def _fingerprint(remote):
+    parts = [remote.bucket, remote.region, remote._id, remote._secret, remote._token]
+    return "sha256:" + sha256(json.dumps(parts).encode()).hexdigest()
+
+
+def _matches(state, remote):
+    return (state["region"], state["bucket"], state["credential_fingerprint"]) == (
+        remote.region, remote.bucket, _fingerprint(remote))
+
+
+def upload_once(directory, objects, *, collector_id=None, store=None, cancelled=lambda: False):
     """Publish immutable manifests last. One durable receipt per verified object."""
     root = Path(directory)
     receipts = root / ".bp-sync.sqlite3"
@@ -32,6 +42,12 @@ def upload_once(directory, objects, *, collector_id=None, cancelled=lambda: Fals
         raise ValueError("同步目录不能使用链接")
     if not root.exists():
         return 0
+    if store is not None:
+        if not _matches(store.cloud_sync_state(), objects):
+            raise ValueError("云凭据或目标已变化，请重新确认")
+        if not store.identity().get("registered") or not store.cloud_sync_enabled():
+            return 0
+        collector_id = store.collector_id
     target = (objects.region, objects.bucket)
     count = 0
     with closing(sqlite3.connect(receipts, isolation_level=None)) as db:
@@ -46,8 +62,8 @@ def upload_once(directory, objects, *, collector_id=None, cancelled=lambda: Fals
                 raise ValueError("已发布的对象内容有变，拒绝覆盖")
             return bool(row)
 
-        def publish(key, data, digest):
-            if cancelled():
+        def publish(key, data, digest, allowed):
+            if cancelled() or not allowed():
                 raise InterruptedError
             objects.put_if_absent(key, data)
             db.execute("INSERT OR IGNORE INTO receipts VALUES (?, ?, ?, ?)", (*target, key, digest))
@@ -64,6 +80,14 @@ def upload_once(directory, objects, *, collector_id=None, cancelled=lambda: Fals
             manifest = parse_manifest(raw, folder.name)
             if collector_id is not None and manifest["collector_id"] != collector_id:
                 return 0
+            def allowed():
+                role = manifest.get("role_id")
+                if store is None:
+                    return role is None
+                return store.clip_upload_allowed(folder.name, role, _fingerprint(objects))
+
+            if not allowed():
+                return 0
             if redirected(folder / "images"):
                 raise ValueError("片段路径无效")
             key = f"{PREFIX}manifests/{manifest['collector_id']}/{folder.name}.json"
@@ -78,8 +102,8 @@ def upload_once(directory, objects, *, collector_id=None, cancelled=lambda: Fals
                 if sha256(data).hexdigest() != sha or not data.startswith(b"\x89PNG\r\n\x1a\n"):
                     raise ValueError("截图校验失败")
                 if not confirmed(image_key, sha):
-                    publish(image_key, data, sha)
-            publish(key, raw, digest)
+                    publish(image_key, data, sha, allowed)
+            publish(key, raw, digest, allowed)
             return 1
 
         failed = 0
@@ -118,10 +142,21 @@ class CloudSync:
         if not profile.get("registered"):
             raise RuntimeError("请先完成用户与设备登记")
         remote = CosObjects.from_env()
-        fingerprint = sha256(f"{remote.bucket}|{remote.region}|{remote._id}".encode("utf-8")).hexdigest()
-        self.store.set_cloud_sync(True, region=remote.region, bucket=remote.bucket,
-                                  credential_fingerprint=f"sha256:{fingerprint}")
+        with self.store.lock:
+            role = self.store.current_role()
+            if self.store.list_roles() and not role:
+                raise RuntimeError("请先选择当前游戏角色")
+            self.store.set_cloud_sync(True, region=remote.region, bucket=remote.bucket,
+                                      credential_fingerprint=_fingerprint(remote))
+            if role:
+                self.store.set_role_cloud(role["role_id"], True)
         return remote
+
+    def credentials_match(self):
+        try:
+            return self.store is not None and _matches(self.store.cloud_sync_state(), CosObjects.from_env())
+        except (ValueError, AttributeError, OSError):
+            return False
 
     def status(self):
         with self._lock:
@@ -197,7 +232,14 @@ class CloudSync:
             self._report(event, "正在同步已结束的 BP 片段")
             while not event.is_set():
                 try:
-                    total += upload_once(self.directory, remote, collector_id=self.collector_id,
+                    if self.store is not None:
+                        if not self.credentials_match() or not _matches(self.store.cloud_sync_state(), remote):
+                            self._report(event, "云凭据或目标已变化，请重新确认后再同步")
+                            event.wait(10)
+                            break
+                        if not self.store.cloud_sync_enabled():
+                            break
+                    total += upload_once(self.directory, remote, collector_id=self.collector_id, store=self.store,
                                          cancelled=event.is_set)
                 except Exception as exc:
                     # Never send exception strings, HTTP headers or local paths to the GUI.

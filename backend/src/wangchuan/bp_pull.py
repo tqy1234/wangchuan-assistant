@@ -75,7 +75,7 @@ def _pull(cache, objects, receiver, key, analysis_workspace=None):
                 bundle.writestr(name, image)
         ack = receiver.import_bundle(path)
         if (ack.get('stored') is not True or ack.get('collector_id') != collector
-                or ack.get('session_id') != session
+                or ack.get('session_id') != session or ack.get('role_id') != manifest.role_id
                 or any(type(ack.get(field)) is not int or ack[field] != manifest.expected_frames
                        for field in ('expected_frames', 'imported_frames'))):
             raise ValueError('未收到导入确认')
@@ -84,7 +84,7 @@ def _pull(cache, objects, receiver, key, analysis_workspace=None):
             session,
             frame_count=manifest.expected_frames,
             manifest_sha256=hashlib.sha256(raw).hexdigest(),
-            collector_id=collector,
+            collector_id=collector, role_id=manifest.role_id,
         )
     _publish(receipt, identity)
     return 'imported'

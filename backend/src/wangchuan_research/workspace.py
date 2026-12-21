@@ -66,7 +66,7 @@ class ResearchWorkspace:
             rows = db.execute('SELECT key,value FROM settings WHERE key LIKE ?', (prefix + '%',)).fetchall()
         return [(row['key'], json.loads(row['value'])) for row in rows]
 
-    def register_bp_clip(self, session_id, *, frame_count, manifest_sha256=None, collector_id=None):
+    def register_bp_clip(self, session_id, *, frame_count, manifest_sha256=None, collector_id=None, role_id=None):
         """Put a sealed BP clip in the local analysis inbox.
 
         This stores only the clip identity and integrity metadata. A clip is not an
@@ -84,10 +84,12 @@ class ResearchWorkspace:
             raise ValueError('采集设备编号无效')
         key = 'bp-analysis:' + session_id
         prior = self._setting(key)
+        if prior and (prior.get('collector_id'), prior.get('role_id')) != (collector_id, role_id):
+            raise ValueError('BP 片段来源设备或角色冲突')
         if prior and prior.get('manifest_sha256') == manifest_sha256 and prior.get('frame_count') == frame_count:
             return deepcopy(prior)
         entry = dict(session_id=session_id, frame_count=frame_count,
-                     manifest_sha256=manifest_sha256, collector_id=collector_id,
+                     manifest_sha256=manifest_sha256, collector_id=collector_id, role_id=role_id,
                      status='needs_review', missing=['case', 'battle_version_id', 'reviewed_fields'],
                      created_at=datetime.now(timezone.utc).isoformat())
         self._set(key, entry)

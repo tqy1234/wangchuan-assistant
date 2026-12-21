@@ -48,7 +48,9 @@ def parse_manifest(raw, session):
 
 
 def validate_manifest(m, session):
-    if (not isinstance(m, dict) or m.keys() != BUNDLE or m["kind"] != "wangchuan-capture-bundle"
+    if (not isinstance(m, dict) or m.keys() not in (BUNDLE, BUNDLE | {"role_id"})
+            or ("role_id" in m and (not _uuid(m["role_id"]) or UUID(m["role_id"]).version != 4))
+            or m["kind"] != "wangchuan-capture-bundle"
             or type(m["schema_version"]) is not int or m["schema_version"] != 1
             or not _uuid(m["collector_id"]) or m["session_id"] != session or not _uuid(session)
             or not isinstance(m["frames"], list) or type(m["expected_frames"]) is not int

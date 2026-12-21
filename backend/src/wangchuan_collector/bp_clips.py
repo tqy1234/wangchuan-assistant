@@ -19,6 +19,7 @@ from .store import atomic_write
 
 class BPClips:
     def __init__(self, store, clock, now, budget):
+        self.store = store
         self.directory = store.directory / "bp-clips"
         self.collector_id = store.collector_id
         self.clock, self.now = clock, now
@@ -85,7 +86,7 @@ class BPClips:
 
     def _remember(self, data):
         self._history.insert(0, dict(session_id=data["session_id"], started_at=data["session_started_at"],
-                                     frames=data["expected_frames"]))
+                                     frames=data["expected_frames"], role_id=data.get("role_id")))
 
     def _seal(self, folder, frames, ended_at, *, recovered=False):
         if redirected(self.directory) or redirected(folder):
@@ -94,6 +95,9 @@ class BPClips:
                         collector_id=self.collector_id, session_id=folder.name,
                         session_started_at=frames[0]["session_started_at"], session_ended_at=ended_at,
                         expected_frames=len(frames), frames=frames)
+        role_id = self.store.clip_role(folder.name)
+        if role_id:
+            manifest["role_id"] = role_id
         if recovered:
             validate_manifest(manifest, folder.name)
         atomic_write(folder / "manifest.json", json.dumps(manifest).encode())
@@ -104,7 +108,7 @@ class BPClips:
         return self._status.copy()
 
     def sessions(self):
-        return [row.copy() for row in self._history]
+        return self.store.with_claims(self._history)
 
     def start(self):
         with self._lock:
@@ -121,6 +125,7 @@ class BPClips:
             self._start_time = self.now()
             self._frames = []
             self._status = dict(active=True, frames=0, gaps=0, bytes=0, error="")
+            self.store.begin_clip(sid)
             self.session_id = sid
             return sid
 
@@ -177,6 +182,8 @@ class BPClips:
                     self._seal(self._folder, self._frames, self.now())
             except OSError:
                 error = "BP 片段保存失败，请检查磁盘空间后重启恢复"
+            finally:
+                self.store.end_clip(sid)
             self._status = dict(self._status, active=False, error=error)
             self._frames = []
 
