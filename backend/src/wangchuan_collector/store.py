@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import sqlite3
 import tempfile
 import threading
@@ -179,6 +180,9 @@ class Store:
                 self.db.execute("ALTER TABLE frames ADD COLUMN released INTEGER NOT NULL DEFAULT 0")
             if not self.db.execute("SELECT id FROM identity").fetchone():
                 self.db.execute("INSERT INTO identity VALUES (?)", (str(uuid4()),))
+        self.db.execute("""CREATE TEMP VIEW sync_sessions AS
+            SELECT rowid AS queue_order, * FROM sessions s WHERE NOT EXISTS
+                (SELECT 1 FROM settings WHERE key='trial_role' AND value=s.role_id)""")
         self.collector_id = self.db.execute("SELECT id FROM identity").fetchone()[0]
         # Include published PNGs and unfinished writes left by a process crash.
         self.image_bytes = sum(p.stat().st_size for p in (self.directory / "images").rglob("*") if p.is_file())
@@ -191,12 +195,19 @@ class Store:
         """Approximate local breakdown. Only the recorder's PNG counter controls quota."""
         with self.lock:
             images = self.image_bytes
-            frames = dict(self.db.execute('SELECT path,acked FROM frames WHERE released=0'))
-        usage = dict(images=images, warning=images * 5 >= budget * 4, pending=0, retained=0,
+            frames = dict(self.db.execute("""SELECT f.path,
+                CASE WHEN s.id IS NULL THEN 'local' WHEN f.acked THEN 'retained' ELSE 'pending' END
+                FROM frames f LEFT JOIN sync_sessions s ON s.id=f.session_id WHERE f.released=0"""))
+        usage = dict(total=0, local=0, free=None, images=images, warning=images * 5 >= budget * 4, pending=0, retained=0,
                      previews=0, database=0, exports=0, diagnostics=0, incomplete=False)
 
         def unreadable(_error):
             usage['incomplete'] = True
+
+        try:
+            usage['free'] = shutil.disk_usage(self.directory).free
+        except OSError as error:
+            unreadable(error)
 
         # File scans must not hold the queue lock or follow links to external archives.
         for folder, dirs, files in os.walk(self.directory, onerror=unreadable):
@@ -206,11 +217,18 @@ class Store:
             for name in files:
                 path = base / name
                 rel = path.relative_to(self.directory)
-                if rel.parts[0] == 'images':
-                    acked = frames.get(rel.as_posix())
-                    if acked is None:
+                try:
+                    if path.is_symlink():
                         continue
-                    category = 'retained' if acked else 'pending'
+                    size = path.stat().st_size
+                except OSError as error:
+                    unreadable(error)
+                    continue
+                usage['total'] += size
+                if rel.parts[0] == 'images':
+                    category = frames.get(rel.as_posix())
+                    if category is None:
+                        continue
                 elif rel.parts[:2] == ('reports', 'previews'):
                     category = 'previews'
                 elif rel.parts[0] in ('timeline', 'keyframe-timeline'):
@@ -221,12 +239,8 @@ class Store:
                     category = 'exports'
                 else:
                     continue
-                try:
-                    if not path.is_symlink():
-                        usage[category] += path.stat().st_size
-                except OSError as error:
-                    unreadable(error)
-        usage['staged'] = max(0, images - usage['retained'] - usage['pending'])
+                usage[category] += size
+        usage['staged'] = max(0, images - usage['retained'] - usage['pending'] - usage['local'])
         return usage
 
     def config(self) -> dict:
@@ -316,8 +330,12 @@ class Store:
             self._write_identity(value)
             return value
 
+    _roles_query = """SELECT *, EXISTS(
+        SELECT 1 FROM settings WHERE key='trial_role' AND value=game_roles.role_id
+        ) AS local_trial FROM game_roles"""
+
     def _role(self, role_id):
-        row = self.db.execute("SELECT * FROM game_roles WHERE role_id=?", (role_id,)).fetchone()
+        row = self.db.execute(self._roles_query + " WHERE role_id=?", (role_id,)).fetchone()
         if not row:
             raise ValueError("未找到游戏角色")
         return dict(row) | {"cloud_enabled": bool(row["cloud_enabled"])}
@@ -325,7 +343,7 @@ class Store:
     def list_roles(self) -> list[dict]:
         with self.lock:
             return [dict(row) | {"cloud_enabled": bool(row["cloud_enabled"])}
-                    for row in self.db.execute("SELECT * FROM game_roles ORDER BY rowid")]
+                    for row in self.db.execute(self._roles_query + " ORDER BY rowid")]
 
     def _check_role_switch(self):
         if self._active_clips or self.db.execute("SELECT 1 FROM sessions WHERE state='recording'").fetchone():
@@ -342,10 +360,26 @@ class Store:
             self.db.execute("INSERT INTO game_roles VALUES (?,?,?,?,NULL)", (role_id, name, server, cloud_enabled))
             return self._role(role_id)
 
+    def select_local_trial(self) -> dict:
+        """Keep the offline owner separate even if a registered role has the same nickname."""
+        with self.lock, self.db:
+            self._check_role_switch()
+            row = self.db.execute("SELECT value FROM settings WHERE key='trial_role'").fetchone()
+            if row:
+                role_id = row[0]
+            else:
+                role_id = str(uuid4())
+                self.db.execute("INSERT INTO game_roles VALUES (?, '本机试用', '', 0, NULL)", (role_id,))
+                self.db.execute("INSERT INTO settings VALUES ('trial_role',?)", (role_id,))
+            role = self._role(role_id)
+            self._selected_role = role_id
+            return role
+
     def select_role(self, role_id) -> dict:
         with self.lock:
             self._check_role_switch()
-            self._role(role_id)
+            if self._role(role_id)["local_trial"]:
+                return self.select_local_trial()
             with self.db:
                 self.db.execute("UPDATE game_roles SET last_confirmed_at=? WHERE role_id=?", (utc_now(), role_id))
                 self.db.execute("INSERT OR REPLACE INTO settings VALUES ('last_role',?)", (role_id,))
@@ -437,7 +471,8 @@ class Store:
         if type(enabled) is not bool:
             raise ValueError("云同步开关无效")
         with self.lock, self.db:
-            self._role(role_id)
+            if self._role(role_id)["local_trial"] and enabled:
+                raise ValueError("本机试用不能开启云同步")
             self.db.execute("UPDATE game_roles SET cloud_enabled=? WHERE role_id=?", (enabled, role_id))
 
     def clip_upload_allowed(self, session_id, role_id, fingerprint):
@@ -707,8 +742,8 @@ class Store:
 
     def pending_frame(self):
         with self.lock:
-            row = self.db.execute("SELECT f.*,s.started_at,s.role_id FROM frames f JOIN sessions s "
-                                  "ON s.id=f.session_id WHERE acked=0 ORDER BY s.rowid,f.sequence LIMIT 1").fetchone()
+            row = self.db.execute("SELECT f.*,s.started_at,s.role_id FROM frames f JOIN sync_sessions s "
+                                  "ON s.id=f.session_id WHERE acked=0 ORDER BY s.queue_order,f.sequence LIMIT 1").fetchone()
             return (self._metadata(row), self.directory / row["path"]) if row else None
 
     def ack_frame(self, metadata: dict, ack: dict):
@@ -724,8 +759,8 @@ class Store:
     def pending_finish(self):
         with self.lock:
             row = self.db.execute("""SELECT s.*, (SELECT COUNT(*) FROM frames WHERE session_id=s.id) AS n
-                FROM sessions s WHERE state='stopped' AND finish_acked=0 AND NOT EXISTS
-                (SELECT 1 FROM frames WHERE session_id=s.id AND acked=0) ORDER BY s.rowid LIMIT 1""").fetchone()
+                FROM sync_sessions s WHERE state='stopped' AND finish_acked=0 AND NOT EXISTS
+                (SELECT 1 FROM frames WHERE session_id=s.id AND acked=0) ORDER BY s.queue_order LIMIT 1""").fetchone()
             return {"collector_id": self.collector_id, "session_id": row["id"],
                     **({"role_id": row["role_id"]} if row["role_id"] else {}),
                     "expected_frames": row["n"], "ended_at": row["ended_at"]} if row else None
@@ -741,7 +776,8 @@ class Store:
 
     def pending_count(self) -> int:
         with self.lock:
-            return self.db.execute("SELECT COUNT(*) FROM frames WHERE acked=0").fetchone()[0]
+            return self.db.execute("SELECT COUNT(*) FROM frames f JOIN sync_sessions s "
+                                   "ON s.id=f.session_id WHERE acked=0").fetchone()[0]
 
     def sessions(self) -> list[dict]:
         with self.lock:

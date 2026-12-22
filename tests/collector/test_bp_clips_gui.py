@@ -215,8 +215,7 @@ class ClipGuiTests(unittest.TestCase):
             self.root.after(80, enter)
             with patch('tkinter.messagebox.askyesno', return_value=False) as ask:
                 self.buttons['role-add'].invoke()
-                self.assertEqual(ask.call_count, 1)
-                self.assertIn('整屏', ask.call_args.args[1])
+                ask.assert_not_called()
             self.assertEqual(store.current_role()['name'], '新号')
             self.assertFalse(store.current_role()['cloud_enabled'])
             self.assertFalse(store.identity()['registered'])

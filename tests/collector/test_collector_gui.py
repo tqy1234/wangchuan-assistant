@@ -140,6 +140,55 @@ class TkCase(unittest.TestCase):
         panel.export()
         self.assertEqual(len(jobs), count)
 
+    def test_offline_start_then_discover_and_capture_without_registration(self):
+        store = Store(self.path / '本机')
+        self.addCleanup(store.close)
+        discoveries = iter([[], [dict(id='demo', state='device', label='MuMu')]])
+        adb = SimpleNamespace(discover=lambda: dict(devices=next(discoveries), message='设备检查'))
+        from wangchuan_collector.transport import SyncWorker
+        sync = SyncWorker(store)
+        pages = SimpleNamespace(ready=set, active=set, message='')
+        recorder = SimpleNamespace(active=False, session_id=None, status='', thread=None,
+                                   stop=lambda: None, pages=pages, policy=SimpleNamespace(budget_bytes=1024))
+        started = []
+        recorder.start = started.append
+        views = []
+        def create(*args, **kwargs):
+            views.append(CollectorView(*args, **kwargs))
+            return views[-1]
+
+        errors = []
+        def close():
+            self.root.tk.call(self.root.protocol('WM_DELETE_WINDOW'))
+
+        def check():
+            view = views[0]
+            try:
+                if not view.buttons['discover'].instate(['disabled']):
+                    if 'ADB' not in view.notice.get() and not view.device_box.get() == 'MuMu':
+                        raise AssertionError(view.notice.get())
+                    if view.device_box.get() == 'MuMu':
+                        self.assertIn('本机试用', view.role_box.get())
+                        view.buttons['start'].invoke()
+                        close()
+                        return
+                    view.buttons['discover'].invoke()
+                self.root.after(120, check)
+            except Exception as error:
+                errors.append(error)
+                close()
+
+        self.root.after(300, check)
+        self.root.after(5000, close)
+        with patch.object(gui.tk, 'Tk', return_value=self.root), \
+             patch.object(gui, 'CollectorView', side_effect=create), \
+             patch('tkinter.messagebox.askyesno') as ask, patch.object(sync, 'start') as network:
+            gui.run_gui(store, adb, recorder, sync, {}, keyframes=True)
+        self.assertFalse(errors, errors)
+        self.assertEqual(started, ['demo'])
+        ask.assert_not_called()
+        network.assert_not_called()
+
     def test_controller_calibration_pairing_two_exports_and_safe_close(self):
         store = Store(self.path / 'data')
         replay_store = ReplayStore(store.directory / 'replay.sqlite3')
@@ -249,6 +298,17 @@ class TkCase(unittest.TestCase):
         def pair():
             view = observed['views']['main']
             self.assertEqual(observed['calibration'], (raw, 'result'))
+            self.assertIn('本机试用', view.role_box.get())
+            self.assertTrue(view.buttons['pair'].instate(['disabled']))
+            def enter_nickname():
+                dialog = next(w for w in self.root.winfo_children() if isinstance(w, tk.Toplevel))
+                dialog.name.insert(0, '山月')
+                dialog.ok()
+            self.root.after(80, enter_nickname)
+            view.buttons['role-add'].invoke()
+            wait(lambda: not view.buttons['pair'].instate(['disabled']), pair_registered)
+        def pair_registered():
+            view = observed['views']['main']
             view.server.set('http://192.168.1.2:8766')
             view.code.set('000042')
             view.buttons['pair'].invoke()
@@ -257,15 +317,6 @@ class TkCase(unittest.TestCase):
         def start():
             view = observed['views']['main']
             view.nav['capture'].invoke()
-            view.buttons['start'].invoke()
-            self.assertFalse(recorder.active)
-            self.assertIn('角色', view.notice.get())
-            def enter_nickname():
-                dialog = next(w for w in self.root.winfo_children() if isinstance(w, tk.Toplevel))
-                dialog.name.insert(0, '山月')
-                dialog.ok()
-            self.root.after(80, enter_nickname)
-            view.buttons['role-add'].invoke()
             self.assertIn('山月', view.role_box.get())
             with patch('tkinter.messagebox.askyesno', side_effect=[False, True]) as confirm:
                 view.buttons['start'].invoke()

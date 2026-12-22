@@ -5,12 +5,14 @@ from tkinter import messagebox, simpledialog, ttk
 def role_label(role):
     if not role:
         return '归属未知'
+    if role.get('local_trial'):
+        return '本机试用（无需昵称）'
     return ' · '.join(filter(None, (role['name'], role['server'], role['role_id'][:8])))
 
 
 class RoleDialog(simpledialog.Dialog):
     def body(self, parent):
-        ttk.Label(parent, text='游戏昵称（必填）').grid(sticky='w')
+        ttk.Label(parent, text='游戏昵称（留空使用本机试用）').grid(sticky='w')
         self.name = ttk.Entry(parent, width=34)
         self.name.grid(sticky='ew', pady=(4, 12))
         ttk.Label(parent, text='区服（可选，可区分同名角色）').grid(sticky='w')
@@ -26,12 +28,6 @@ class RoleDialog(simpledialog.Dialog):
         ttk.Button(row, text='新增并选择', command=self.ok, style='Primary.TButton').pack(side='right', padx=6)
         self.bind('<Return>', self.ok)
         self.bind('<Escape>', self.cancel)
-
-    def validate(self):
-        if not self.name.get().strip():
-            messagebox.showinfo('新增角色', '请输入游戏昵称。', parent=self)
-            return False
-        return True
 
     def apply(self):
         self.result = self.name.get().strip(), self.server.get().strip()
@@ -74,11 +70,11 @@ class RolePanel:
         if not values or self.recorder.active:
             return
         try:
-            role = self.store.register_role(*values)
+            role = self.store.register_role(*values) if values[0] else self.store.select_local_trial()
         except (ValueError, RuntimeError, OSError) as error:
             self.view.notice.set(str(error))
             return
-        self.choose(role, new=True)
+        self.choose(role)
 
     def select(self, event):
         index = self.view.role_box.current()
@@ -87,7 +83,7 @@ class RolePanel:
             return
         self.choose(self.roles[index])
 
-    def choose(self, role, *, new=False):
+    def choose(self, role):
         try:
             self.store.select_role(role['role_id'])
         except (ValueError, RuntimeError, OSError) as error:
@@ -96,7 +92,7 @@ class RolePanel:
             return
         self.refresh()
         self.view.notice.set(f'已选择 {role_label(role)}。请核对游戏内角色后开始采集。')
-        self.on_change(new)
+        self.on_change()
 
     def confirm(self, device):
         role = self.store.current_role()
@@ -104,6 +100,8 @@ class RolePanel:
             self.view.notice.set('请先新增或选择当前游戏角色。')
             self.view.role_box.focus_set()
             return False
+        if role.get('local_trial'):
+            return True
         return messagebox.askyesno(
             '核对当前游戏角色', f'{device}\n\n当前游戏角色：{role_label(role)}\n'
             '请核对游戏内昵称。采集期间角色锁定，换号前请先停止采集。\n\n确认开始采集？',

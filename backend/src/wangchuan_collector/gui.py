@@ -31,10 +31,14 @@ def open_folder(path: Path):
 
 def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=None, keyframes=False,
             research=None):
+    if keyframes:
+        store.select_local_trial()
     root = tk.Tk()
     view = CollectorView(root, keyframes=keyframes, replay_enabled=bool(replay),
                          data_directory=store.directory, config=config, release_enabled=store.release_acked(),
                          research_enabled=research is not None)
+    if keyframes:
+        view.show('capture')
     messages, closing, jobs = queue.Queue(), threading.Event(), {}
     devices, export_sessions = [], []
     pages = list(LABELS)
@@ -119,6 +123,12 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
             messages.put(('notice', f'{LABELS[page]}本机校准已清除；有内置参考则恢复，否则保持未启用。'))
         job('calibrate', work)
 
+    def start_sync():
+        if sync.thread is None:
+            sync.start()
+        else:
+            sync.wake.set()
+
     def pair():
         address, code = view.server.get().strip(), view.code.get().strip()
         view.code.set('')
@@ -130,6 +140,7 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
             token = transport.pair(code, store.collector_id)
             store.save_config(transport.server, token)
             sync.configure(HttpTransport(transport.server, token))
+            start_sync()
             messages.put(('paired',))
             messages.put(('notice', '配对成功，后台回传已开启。本地报告仍保留在本机。'))
         job('pair', work)
@@ -191,7 +202,7 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
                  'discover': discover, 'start': start, 'stop': stop, 'stop-top': stop,
                  'calibrate-screen': calibrate_screen, 'calibrate-file': calibrate_file,
                  'clear-template': clear_template, 'pair': pair, 'capture-export': export_capture,
-                 'retry-sync': sync.wake.set, 'capture-claim': claim_capture,
+                 'retry-sync': start_sync, 'capture-claim': claim_capture,
                  'open-data': lambda: job('open-data', lambda: open_folder(store.directory))}
     for key, callback in callbacks.items():
         view.buttons[key].configure(command=callback)
@@ -238,11 +249,11 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
     clips = (ClipPanel(view, recorder, job, messages, store=store,
                        on_analysis=send_clip_to_analysis, on_claim=claim_changed)
              if hasattr(recorder, 'clips') else None)
-    def role_changed(new):
+    def role_changed():
         if trial:
             trial.switch_role(store.current_role(), collector_id=store.collector_id)
         if clips:
-            clips.role_changed(new)
+            clips.role_changed()
 
     roles = RolePanel(view, store, recorder, role_changed)
     replay_panel = None
@@ -336,15 +347,26 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
                 if devices:
                     view.device_box.current(next((i for i, d in enumerate(devices) if d['id'] == prior), 0))
                 else:
-                    view.device_box.set('')
-                view.notice.set(event[2])
+                    view.device_box.set('未发现在线 MuMu')
+                if devices:
+                    view.notice.set(event[2])
+                else:
+                    example = '也可先看离线示例。' if research is not None else '可先查看本地复盘。'
+                    view.notice.set(f'{event[2]} 启动 MuMu 并开启 ADB 后点「重新发现」。{example}')
+                view.buttons['discover'].configure(text='重新发现')
             elif kind == 'replay-status' and replay_panel:
                 replay_panel.update([dict(row, owner=roles.label(row['role_id'])) for row in event[1]], event[2])
             elif kind == 'storage':
                 view.show_storage(*event[1:])
             elif kind == 'status':
                 pending, all_sessions = event[1:]
-                view.sync_status.set(f"待传截图 {pending} 张 · {sync.last_error or sync.last_success or '等待回传'}" if paired
+                if keyframes and sync.thread is None:
+                    view.sync_status.set('局域网回传已关闭。本机试用内容不会回传。' +
+                                         ('点击「恢复回传」使用已有配对。' if paired else ''))
+                    view.buttons['retry-sync'].configure(text='恢复回传', state='normal' if paired else 'disabled')
+                else:
+                    view.buttons['retry-sync'].configure(text='重试同步', state='normal')
+                    view.sync_status.set(f"待传截图 {pending} 张 · {sync.last_error or sync.last_success or '等待回传'}" if paired
                                      else f'局域网未配对：{pending} 张普通采集截图待传。BP 云同步单独设置。')
                 sessions = [s for s in all_sessions if s['state'] in ('stopped', 'interrupted')]
                 if sessions != export_sessions:
@@ -385,7 +407,10 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
             view.device_box.configure(state='disabled' if active else 'readonly')
             for key in ('calibrate-screen', 'calibrate-file', 'clear-template'):
                 view.buttons[key].configure(state='disabled' if 'calibrate' in jobs else 'normal')
-            view.buttons['pair'].configure(state='disabled' if 'pair' in jobs else 'normal')
+            local = bool((store.current_role() or {}).get('local_trial'))
+            view.buttons['pair'].configure(state='disabled' if local or 'pair' in jobs else 'normal')
+            if local:
+                view.buttons['retry-sync'].configure(state='disabled')
             if not keyframes:
                 view.retention_box.configure(state='disabled' if 'retention' in jobs else 'normal')
         ready, active_templates = recorder.pages.ready(), recorder.pages.active()
@@ -416,9 +441,13 @@ def run_gui(store, adb, recorder, sync, config, *, replay=None, replay_server=No
                 if role := store.current_role():
                     trial.switch_role(role, collector_id=store.collector_id)
                 view.coach_visibility = trial.set_visible
+                trial.set_visible(view.current == 'coach')
         monitor_thread = threading.Thread(target=monitor, name='collector-status', daemon=True)
         monitor_thread.start()
-        sync.start()
+        if keyframes:
+            discover()
+        else:
+            sync.start()
         if replay:
             replay.start()
         root.after(100, poll)

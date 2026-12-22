@@ -42,6 +42,49 @@ class GameRoles(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.store.start_session(NOW)
 
+    def test_local_trial_stays_offline_across_restarts_with_other_roles_authorized(self):
+        previous = self.store.register_role('本机试用', cloud_enabled=True)
+        self.store.select_role(previous['role_id'])
+        trial = self.store.select_local_trial()
+        self.assertNotEqual(trial['role_id'], previous['role_id'])
+        sid = self.store.start_session(NOW)
+        self.store.save_frame(sid, b'local', NOW, 0)
+        self.store.end_session(sid, NOW)
+        empty = self.store.start_session(NOW)
+        self.store.end_session(empty, NOW)
+        clips = self.clips()
+        cid = clips.start()
+        clips.append(cid, b'\x89PNG\r\n\x1a\n', NOW, 0)
+        clips.stop()
+        self.store.close()
+        self.store = Store(self.path)
+        self.assertEqual(self.store.select_local_trial()['role_id'], trial['role_id'])
+        self.assertEqual(self.store.last_role()['role_id'], previous['role_id'])
+        self.assertTrue(self.store.last_role()['cloud_enabled'])
+        self.assertEqual(self.store.sessions()[-1]['role_id'], trial['role_id'])
+        self.assertEqual(self.clips().sessions()[0]['role_id'], trial['role_id'])
+        with self.assertRaises(ValueError):
+            self.store.set_role_cloud(trial['role_id'], True)
+        self.assertEqual(self.store.pending_count(), 0)
+        self.assertIsNone(self.store.pending_frame())
+        self.assertIsNone(self.store.pending_finish())
+        self.store.select_role(previous['role_id'])
+        online = self.store.start_session(NOW)
+        self.store.save_frame(online, b'normal', NOW, 0)
+        self.assertEqual(self.store.pending_frame()[0]['session_id'], online)
+
+    def test_local_storage_reports_footprint_and_free_space_without_queueing_trial_images(self):
+        self.store.select_local_trial()
+        sid = self.store.start_session(NOW)
+        self.store.save_frame(sid, b'local', NOW, 0)
+        (self.path / 'extra.dat').write_bytes(bytes(4096))
+        usage = self.store.storage_usage(1024)
+        self.assertEqual(usage['pending'], 0)
+        self.assertEqual(usage['local'], 5)
+        self.assertEqual(usage['staged'], 0)
+        self.assertGreaterEqual(usage['total'], usage['database'] + 4101)
+        self.assertGreater(usage['free'], 0)
+
     def clips(self):
         from wangchuan_collector.bp_clips import BPClips
         return BPClips(self.store, lambda: 0, lambda: NOW, 1024**2)

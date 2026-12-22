@@ -169,12 +169,22 @@ class CollectorView:
 
     def show_storage(self, usage, budget):
         def size(count):
+            if count is None:
+                return '未知'
+            if count >= 1024**3:
+                return f'{count / 1024**3:.2f} GiB'
             return f'{count / 1024**2:.1f} MiB' if count >= 1024**2 else f'{count / 1024:.1f} KiB'
 
-        self.space_warning.set('PNG 已达 80% 预警线 · 查看设置与空间' if usage['warning'] else '')
+        warnings = []
+        if usage['free'] is not None and usage['free'] < 1024**3:
+            warnings.append('磁盘空间不足 1 GiB')
+        if usage['warning']:
+            warnings.append('PNG 已达 80% 预警线')
+        self.space_warning.set(' · '.join(warnings))
         self.space_status.set(
+            f"数据目录共用 {size(usage['total'])}，磁盘可用 {size(usage['free'])}\n"
             f"PNG 预算已用 {size(usage['images'])} / {budget / 1024**3:g} GiB（含暂存）\n"
-            f"正式 PNG · 待传 {size(usage['pending'])}，已回传保留 {size(usage['retained'])}，"
+            f"正式 PNG · 仅本机 {size(usage['local'])}，待传 {size(usage['pending'])}，已回传保留 {size(usage['retained'])}，"
             f"暂存及其他 {size(usage['staged'])}\n"
             f"预览 {size(usage['previews'])}，数据库及 WAL {size(usage['database'])}，"
             f"诊断 {size(usage['diagnostics'])}\n"
@@ -214,7 +224,7 @@ class CollectorView:
 
     def _capture(self, keyframes):
         body = self.pages['capture'].body
-        device = self.section(body, '当前游戏角色')
+        device = self.section(body, 'MuMu 采集 · 角色可选' if keyframes else '当前游戏角色')
         role_row = ttk.Frame(device, style='Paper.TFrame')
         role_row.pack(fill='x', pady=(0, 8))
         self.role_box = ttk.Combobox(role_row, state='readonly', width=26)
@@ -232,6 +242,8 @@ class CollectorView:
         self.button(action, 'start', '开始采集', primary=True)
         self.buttons['start'].configure(state='disabled')
         self.button(action, 'stop', '停止采集')
+        if 'coach' in self.pages:
+            self.button(action, 'example', '离线示例').configure(command=lambda: self.show('coach'))
         self.buttons['stop'].configure(state='disabled')
         ttk.Label(action, textvariable=self.role_cloud, style='Note.TLabel').pack(side='left', padx=5)
         self.clip_host = ttk.Frame(body)
@@ -306,16 +318,6 @@ class CollectorView:
 
     def _settings(self, keyframes):
         body = self.pages['settings'].body
-        self.intro(body, '局域网回传需配对 Mac。连续 BP 的云同步在「回传分析」单独开启。')
-        pair = self.section(body, 'Mac 接收端')
-        self.note(pair, '可信局域网或私有组网地址，例如 http://192.168.1.10:8766。配对码由 Mac“Windows 接入”生成，六位数字、5分钟有效。')
-        self.server_entry = ttk.Entry(pair, textvariable=self.server)
-        self.server_entry.pack(fill='x', pady=(0, 12))
-        row = ttk.Frame(pair, style='Paper.TFrame'); row.pack(fill='x')
-        ttk.Label(row, text='六位配对码', style='Paper.TLabel').pack(side='left', padx=(0, 10))
-        self.code_entry = ttk.Entry(row, textvariable=self.code, width=10)
-        self.code_entry.pack(side='left', padx=(0, 12))
-        self.button(row, 'pair', '配对', primary=True)
         space = self.section(body, '本地数据与空间')
         entry = ttk.Entry(space)
         entry.insert(0, self.data_directory); entry.configure(state='readonly')
@@ -330,5 +332,15 @@ class CollectorView:
             self.retention_box = ttk.Checkbutton(space, variable=self.release,
                 text='容量不足时清理已回传且未被报告引用的旧截图')
             self.retention_box.pack(anchor='w')
+        self.intro(body, '本机试用不上传。需要回传时请在采集页选择已登记角色，再手动配对 Mac 或开启连续 BP 同步。')
+        pair = self.section(body, 'Mac 接收端')
+        self.note(pair, '可信局域网或私有组网地址，例如 http://192.168.1.10:8766。配对码由 Mac“Windows 接入”生成，六位数字、5分钟有效。')
+        self.server_entry = ttk.Entry(pair, textvariable=self.server)
+        self.server_entry.pack(fill='x', pady=(0, 12))
+        row = ttk.Frame(pair, style='Paper.TFrame'); row.pack(fill='x')
+        ttk.Label(row, text='六位配对码', style='Paper.TLabel').pack(side='left', padx=(0, 10))
+        self.code_entry = ttk.Entry(row, textvariable=self.code, width=10)
+        self.code_entry.pack(side='left', padx=(0, 12))
+        self.button(row, 'pair', '配对', primary=True)
         limits = self.section(body, '当前版本能力')
         self.note(limits, '可用：关键帧采集、候选局浏览、本地报告、报告包和采集包导出。\n研究入口启用时，可导入已审核记录、审核文本知识并选择离线或自配模型分析。\n仍需人工核对：Windows 中文OCR、完整阵容 / 胜负识别及可靠退出局拆分。')

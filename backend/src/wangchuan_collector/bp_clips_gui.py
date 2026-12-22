@@ -61,7 +61,7 @@ class ClipPanel:
         view.note(history, '云同步仅发布已授权角色的连续 BP。清单发布后，请在 Mac 核对验收入库情况。旧局认领只改本地归属。')
         self._restore_cloud()
         if store:
-            self.role_changed(False)
+            self.role_changed()
         self.update({})
 
     def register_identity(self):
@@ -107,27 +107,29 @@ class ClipPanel:
         if self.store is None:
             return
         try:
+            if (self.store.current_role() or {}).get('local_trial'):
+                return
             if self.store.cloud_sync_enabled() and self.store.identity().get('registered'):
                 self._start_cloud()
         except (RuntimeError, ValueError):
             self.cloud_status.set('本地身份配置损坏，请保留数据目录')
 
-    def role_changed(self, new=False):
+    def role_changed(self):
         self.labels = {r['role_id']: role_label(r) for r in self.store.list_roles()}
         self.role = self.store.current_role()
+        local = bool(self.role and self.role.get('local_trial'))
+        self.register_button.configure(state='disabled' if local else 'normal')
         self.authorized = bool(self.role and self.role['cloud_enabled'] and
                                self.store.cloud_sync_enabled() and self.cloud and
                                self.cloud.credentials_match())
         self.toggle.configure(text='暂停本角色同步' if self.authorized else '开启本角色同步',
-                              state='normal' if self.role else 'disabled')
+                              state='normal' if self.role and not local else 'disabled')
         self.retry.configure(state='normal' if self.authorized else 'disabled')
         self.view.role_cloud.set('BP 云同步已授权' if self.authorized else
                                  'BP 仅本机保存' if self.role else '')
-        if new:
-            self.toggle_cloud()
 
     def toggle_cloud(self):
-        if self.store and not self.role:
+        if self.store and (not self.role or self.role.get('local_trial')):
             return
         if self.authorized or (self.store is None and self.enabled):
             if self.store:
