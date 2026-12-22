@@ -343,6 +343,11 @@ class CollectorTests(unittest.TestCase):
                                                               "wangchuan.capture_pages", "numpy", "cv2",
                                                               "wangchuan_offline.page_models")))
 
+    def test_standalone_smoke_ignores_user_data_directory(self):
+        user_data = self.root / "个人数据"
+        self.assertEqual(main(["--data-dir", str(user_data), "--smoke-standalone"]), 0)
+        self.assertFalse(user_data.exists())
+
     def test_10_capture_stop_failure_recovery_and_adb_retry(self):
         recorder = Recorder(self.store, None, now=lambda: START)
         class FakeAdb:

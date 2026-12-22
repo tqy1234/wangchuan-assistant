@@ -42,6 +42,7 @@ class TkCase(unittest.TestCase):
                 raise
             self.skipTest(f'Native Tk display required: {error}; use xvfb-run')
         self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name)
 
     def tearDown(self):
@@ -49,7 +50,6 @@ class TkCase(unittest.TestCase):
             self.root.destroy()
         except tk.TclError:
             pass
-        self.tmp.cleanup()
 
     def view(self, *, replay=True, keyframes=True):
         result = CollectorView(self.root, keyframes=keyframes, replay_enabled=replay,
@@ -139,6 +139,19 @@ class TkCase(unittest.TestCase):
         count = len(jobs)
         panel.export()
         self.assertEqual(len(jobs), count)
+
+    def test_default_launcher_keeps_damaged_pairing_and_opens_offline(self):
+        from wangchuan_collector.__main__ import main, MuMuAdb
+        directory = self.path / '本机'
+        directory.mkdir()
+        config = directory / 'config.json'
+        config.write_bytes(b'{"server":')
+        self.root.after(500, lambda: self.root.tk.call(self.root.protocol('WM_DELETE_WINDOW')))
+        with patch.object(gui.tk, 'Tk', return_value=self.root), \
+             patch.object(MuMuAdb, 'discover', return_value=dict(devices=[], message='无设备')):
+            self.assertEqual(main(['--data-dir', str(directory)]), 0)
+        self.assertEqual(config.read_bytes(), b'{"server":')
+        self.assertEqual(main(['--data-dir', str(directory), '--sync-once']), 1)
 
     def test_offline_start_then_discover_and_capture_without_registration(self):
         store = Store(self.path / '本机')

@@ -14,7 +14,7 @@ from .pages import LABELS, PageProblem, Pages
 from .replay_server import ReplayServer
 from .replay_store import ReplayStore
 from .store import Store, default_data_dir, default_workbench_dir, instance_lock
-from .transport import HttpTransport, SyncWorker
+from .transport import HttpTransport, SyncWorker, TransferError
 
 
 def _console(text):
@@ -89,6 +89,82 @@ def _smoke_clips() -> int:
             return 0 if published == [("bp-sync/v1/" + name, png), (key, manifest)] else 1
         finally:
             store.close()
+
+
+def _smoke_standalone() -> int:
+    """Check the frozen trial, report and downloads with synthetic local data only."""
+    from contextlib import closing
+    from io import BytesIO
+    from tempfile import TemporaryDirectory
+    from urllib.parse import urlencode
+    from urllib.request import ProxyHandler, Request, build_opener
+    from uuid import uuid4
+    from zipfile import ZipFile
+
+    from PIL import Image
+
+    with TemporaryDirectory(prefix="standalone-") as tmp:
+        directory = Path(tmp) / "本机试用"
+        database = directory / "replay.sqlite3"
+        with closing(Store(directory)) as store, closing(ReplayStore(database)) as repo:
+            role = store.select_local_trial()
+            session = store.start_session("2026-12-01T00:00:00Z")
+            for i, page in enumerate(("bp", "versus", "battle", "bp", "battle"), 1):
+                image = BytesIO()
+                Image.new("RGB", (720, 405), (0, i * 40, 0)).save(image, "PNG")
+                store.save_frame(session, image.getvalue(), f"2026-12-01T00:00:0{i}Z", i * 1000, page)
+            store.end_session(session, "2026-12-01T00:00:06Z")
+            if store.pending_count() or store.sessions()[0]["role_id"] != role["role_id"]:
+                return 1
+            replay = LocalReplay(store, repo, directory)
+            replay.rebuild()
+            report = replay.report(session)
+            first, last = report["records"]
+            saved, changed = replay.set_outcome(dict(
+                session_id=session, record_key=first["record_key"], source_fingerprint=first["source_fingerprint"],
+                report_revision=report["revision"], report_sha256=report["content_sha256"],
+                record_revision=first["revision"], record_sha256=first["content_sha256"],
+                outcome="win", action_id=uuid4().hex))
+            if not changed:
+                return 1
+
+        with closing(Store(directory)) as store, closing(ReplayStore(database)) as repo:
+            store.recover()
+            if store.select_local_trial()["role_id"] != role["role_id"] or store.pending_count():
+                return 1
+            replay = LocalReplay(store, repo, directory)
+            replay.rebuild()
+            server = ReplayServer(replay, directory)
+            client = build_opener(ProxyHandler({}))
+            try:
+                def read(route):
+                    with client.open(Request(server.url(route)), timeout=5) as response:
+                        return response.read()
+
+                if json.loads(read("api/match"))["record_key"] != last["record_key"]:
+                    return 1
+                query = "?" + urlencode(dict(session=session, record_key=first["record_key"],
+                                             revision=saved["records"][0]["revision"],
+                                             report_revision=saved["revision"]))
+                page = read(query).decode()
+                result = "胜（人工补录）"
+                if any(label not in page for label in (result, "导出 Excel", "AI 辅助分析", "本局事实")):
+                    return 1
+                with ZipFile(BytesIO(read("export.xlsx" + query))) as book:
+                    if (result not in book.read("xl/worksheets/sheet1.xml").decode()
+                            or "最终阵容" not in book.read("xl/worksheets/sheet2.xml").decode()):
+                        return 1
+                records = json.loads(read("records.json" + query))
+                if records != saved or records["records"][0]["result"]["value"] != "win":
+                    return 1
+                with ZipFile(replay.export(session, Path(tmp) / "本地复盘.zip")) as bundle:
+                    html = bundle.read("report.html").decode()
+                    if (result not in html or "<script" in html
+                            or json.loads(bundle.read("report.json")) != records):
+                        return 1
+                return 0
+            finally:
+                server.stop()
 
 
 def _smoke_bp() -> int:
@@ -167,6 +243,7 @@ def main(argv=None) -> int:
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--report", nargs=2, metavar=("SESSIONID", "OUTPUT"),
                        help="导出某会话的报告证据ZIP包（HTML/Markdown/JSON及图片）")
+    modes.add_argument("--smoke-standalone", action="store_true", help="在临时目录验证本机试用、复盘与导出")
     modes.add_argument("--smoke-clips", action="store_true", help="用合成截图离线验证 BP 录制、导出和发布")
     modes.add_argument("--smoke-bp", action="store_true", help="在临时目录验证离线复盘和 10 秒 BP 演示")
     modes.add_argument("--gui", action="store_true", help="Tkinter 界面（默认）")
@@ -181,6 +258,8 @@ def main(argv=None) -> int:
     replay_server = None
     research = None
     try:
+        if args.smoke_standalone:
+            return _smoke_standalone()
         if args.smoke_clips:
             return _smoke_clips()
         if args.smoke_bp:
@@ -222,8 +301,18 @@ def main(argv=None) -> int:
                         return 1
                     _console(f"{LABELS[page]}模板已保存，下次采集起生效。")
                     return 0
-                config = store.config()
-                transport = HttpTransport(config["server"], config["token"]) if config else None
+                try:
+                    config = store.config()
+                    if config != {} and (not isinstance(config, dict) or not all(
+                            isinstance(config.get(k), str) and config[k].strip() for k in ("server", "token"))):
+                        raise ValueError("invalid pairing")
+                    transport = HttpTransport(config["server"], config["token"]) if config else None
+                except (OSError, ValueError, RecursionError, TransferError):
+                    # Pairing is optional. Keep the original file available for recovery.
+                    if args.sync_once:
+                        _console("无法读取配对信息，请检查本机配置。")
+                        return 1
+                    config, transport = {}, None
                 sync = SyncWorker(store, transport)
                 if args.sync_once:
                     ok = sync.once(max_requests=store.pending_count() + len(store.sessions()) + 1)
