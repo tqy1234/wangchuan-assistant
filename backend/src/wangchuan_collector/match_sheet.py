@@ -1,5 +1,6 @@
 """One display/export projection. Screen positions alone never establish a ban actor."""
 from wangchuan_replay.records import digest
+from wangchuan_replay.reporting import display_time
 
 BAN_STATES = {'missing': '没拍到', 'unclear': '看不清', 'none': '明确无禁用', 'visible': '已记录'}
 SIDES = ('left', 'right')
@@ -58,6 +59,13 @@ def match_sheets(report):
     return [_sheet(report, r, i) for i, r in enumerate(report['records'], 1)]
 
 
+def frame_times(row):
+    """Keep each frame paired with its capture time, even when the time is unknown."""
+    if row.get('evidence'):
+        return [(ref['sequence'], display_time(ref.get('captured_at')) or '待核') for ref in row['evidence']]
+    return [(row['frame'], display_time(row['time']))] if row['frame'] is not None else []
+
+
 def _sheet(report, record, number):
     fields = record.get('review') or {}
     side = fields.get('our_screen_side', record.get('our_screen_side', 'unknown'))
@@ -89,10 +97,12 @@ def _sheet(report, record, number):
         elif phase == 'pick' and turn is None:
             reason = '手次未知，仅记录可见名士'
         ref = refs.get(frame, {})
-        row = rows.setdefault(key, dict(phase=phase, turn_no=turn, frame=frame, our=[], opponent=[],
-            action_by=None, blocked_for=None, time=ref.get('captured_at') or '',
+        row = rows.setdefault(key, dict(phase=phase, turn_no=turn, frame=None, our=[], opponent=[],
+            action_by=None, blocked_for=None, time='',
             status='人工核对', reason=reason, evidence=[]))
         if ref and ref not in row['evidence']:
+            if not row['evidence']:
+                row['frame'], row['time'] = frame, ref.get('captured_at') or ''
             row['evidence'].append(ref)
         for role, screen in zip(roles, screens):
             for name in event[screen]:

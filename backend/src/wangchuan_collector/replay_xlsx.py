@@ -5,6 +5,9 @@ import re
 from xml.sax.saxutils import escape
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from wangchuan_replay.reporting import display_time
+from .match_sheet import frame_times
+
 _MAIN = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 _RELS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 _PACKAGE = "http://schemas.openxmlformats.org/package/2006/relationships"
@@ -26,8 +29,14 @@ def _details(matches):
         for row in match["rows"]:
             ours = _side(match, "our", "、".join(row["our"]))
             theirs = _side(match, "opponent", "、".join(row["opponent"]))
+            pairs = frame_times(row)
+            if len(pairs) > 1:
+                frames = "\n".join(str(frame) for frame, _ in pairs)
+                times = "\n".join(time for _, time in pairs)
+            else:
+                frames, times = pairs[0] if pairs else (None, "")
             yield (match["number"], ours, _PHASES[row["phase"]], row["turn_no"], theirs,
-                   row["frame"], row["time"], row["status"], row["reason"])
+                   frames, times, row["status"], row["reason"])
 
 
 def _overview(match):
@@ -38,7 +47,7 @@ def _overview(match):
     result = {"win": "胜", "loss": "负"}.get(match["result"], "未知")
     if match["result_source"]:
         result += f'（{match["result_source"]}）'
-    return (match["number"], match["time"], player("our"), player("opponent"),
+    return (match["number"], display_time(match["time"]), player("our"), player("opponent"),
             match["mode"], match["version"], result, match["review_status"])
 
 
@@ -142,7 +151,7 @@ def export_xlsx(matches: list[dict]) -> bytes:
 </Relationships>""")
         book.writestr("xl/styles.xml", _styles())
         book.writestr("xl/worksheets/sheet1.xml", _sheet(
-            _OVERVIEW, (11, 26, 24, 24, 18, 19, 24, 18), map(_overview, matches)))
+            _OVERVIEW, (11, 33, 24, 24, 18, 19, 24, 18), map(_overview, matches)))
         book.writestr("xl/worksheets/sheet2.xml", _sheet(
-            _DETAIL, (11, 28, 15, 11, 28, 12, 24, 15, 35), _details(matches)))
+            _DETAIL, (11, 28, 15, 11, 28, 12, 33, 15, 35), _details(matches)))
     return output.getvalue()

@@ -3,8 +3,8 @@ from html import escape
 import json
 from urllib.parse import urlencode, quote
 
-from wangchuan_replay.reporting import LABELS, WARNINGS, outcome_label
-from .match_sheet import BAN_STATES, match_sheets
+from wangchuan_replay.reporting import LABELS, WARNINGS, display_time, outcome_label
+from .match_sheet import BAN_STATES, frame_times, match_sheets
 
 STYLE = """
 *{box-sizing:border-box}body{margin:0 auto;padding:16px;max-width:1100px;font:15px/1.65 "Microsoft YaHei UI",sans-serif;background:#f4f5f1;color:#213d41;overflow-wrap:anywhere}
@@ -38,7 +38,7 @@ def board(sheet, record, urls, previews):
 
     def shot(ref):
         key = ref['frame_id']
-        title = escape(f"#{ref['sequence']} {LABELS.get(ref['page_hint'], '待核')} · {ref.get('captured_at') or ''}")
+        title = escape(f"#{ref['sequence']} {LABELS.get(ref['page_hint'], '待核')} · {display_time(ref.get('captured_at'))}")
         if key not in urls:
             return f'<small>{title} · 本地图片缺失</small>'
         return (f'<a target="_blank" rel="noopener" href="{escape(urls[key])}">'
@@ -47,7 +47,7 @@ def board(sheet, record, urls, previews):
     def cell(names):
         return ''.join(f'<span class="chip">{label(name)}</span>' for name in names) or '—'
 
-    parts = [f'''<header><small>第 {sheet["number"]} 局　·　{label(sheet["time"])}　·　玩法 {label(sheet["mode"])}　·　版本 {label(sheet["version"])}</small>
+    parts = [f'''<header><small>第 {sheet["number"]} 局　·　{label(display_time(sheet["time"]))}　·　玩法 {label(sheet["mode"])}　·　版本 {label(sheet["version"])}</small>
 <div class="trio">{player("our", "画面左侧" if unknown else "我方")}
 <strong>{escape(outcome_label(record))}<br>{label(sheet["result_source"])}</strong>
 {player("opponent", "画面右侧" if unknown else "对方")}</div></header>
@@ -60,10 +60,10 @@ def board(sheet, record, urls, previews):
             parts.append(f'<h3>{title}</h3>')
             previous = title
         middle = f'第 {row["turn_no"]} 轮' if row['turn_no'] else row['status']
-        if row['frame']:
-            middle += f' · #{row["frame"]}'
+        middle = escape(middle) + ''.join(
+            f'<br>#{escape(str(frame))} · {escape(time)}' for frame, time in frame_times(row))
         details = ''.join(shot(ref) for ref in row.get('evidence', []))
-        parts.append(f'''<div class="trio row"><div>{cell(row["our"])}</div><small>{escape(middle)}
+        parts.append(f'''<div class="trio row"><div>{cell(row["our"])}</div><small>{middle}
             <br>{escape(row["reason"])}</small><div class="away">{cell(row["opponent"])}</div></div>''')
         if details:
             parts.append(f'<details><summary>查看本行证据</summary><div class="shots">{details}</div></details>')
@@ -124,7 +124,7 @@ def live_page(report, sheet, sheets, prefix, nonce, directory):
     record = report['records'][sheet['number'] - 1]
     def query(s):
         return urlencode(dict(session=s['session_id'], record_key=s['record_key']))
-    links = ''.join(f'<a {"aria-current=page" if s == sheet else ""} href="?{escape(query(s))}">第 {s["number"]} 局 · {label(s["time"][11:19])}</a>'
+    links = ''.join(f'<a {"aria-current=page" if s == sheet else ""} href="?{escape(query(s))}">第 {s["number"]} 局 · {label(display_time(s["time"])[11:19])}</a>'
                     for s in reversed(sheets))
     binding = escape(query(sheet) + '&' + urlencode(dict(revision=sheet['revision'], report_revision=report['revision'])))
     urls, previews = {}, {}

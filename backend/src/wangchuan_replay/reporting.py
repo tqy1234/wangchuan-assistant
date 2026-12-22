@@ -1,12 +1,27 @@
 """Offline report rendering; optional live human outcome controls, no inferred wins."""
+from datetime import datetime, timedelta, timezone
 from html import escape
 import json
 
+_BEIJING = timezone(timedelta(hours=8))
 LABELS = {'bp': 'BP候选', 'versus': '对决候选', 'battle': '战斗候选', 'result': '结果页候选', 'history': '历史补证'}
 WARNINGS = {'bp_not_observed': '未取得BP页', 'result_page_missing': '未取得结果页（缺少结果截图，与人工补录胜负分别记录）',
  'no_battle_evidence_not_proof_of_forfeit': '没有战斗证据，不能据此判断BP退出',
  'versus_after_battle_boundary_uncertain': '战斗后再次出现对决，局边界需核对',
  'some_local_images_released': '部分旧截图已清理，仅剩来源记录'}
+
+
+def display_time(value):
+    """Render timestamp offsets only for display. Keep legacy unzoned labels as-is."""
+    if not value:
+        return ''
+    try:
+        stamp = datetime.fromisoformat(value)
+        if stamp.tzinfo is not None:
+            return stamp.astimezone(_BEIJING).strftime('%Y-%m-%d %H:%M:%S 北京时间')
+    except (ValueError, OverflowError):
+        pass
+    return value
 
 
 def outcome_label(record):
@@ -23,7 +38,7 @@ def markdown(report):
              '本报告按采集页面提示组装。局边界为候选；人物、阵容、胜负尚未自动提取，未知不代表失败。', '']
     for i, r in enumerate(report['records'], 1):
         lines += [f'## 候选局 {i}', '', f"记录：{r['record_key']}；修订：{r['revision']}。",
-                  f"观察区间：{r['observed_start']} 至 {r['observed_end']}；序号 {r['first_sequence']}–{r['last_sequence']}。",
+                  f"观察区间：{display_time(r['observed_start'])} 至 {display_time(r['observed_end'])}；序号 {r['first_sequence']}–{r['last_sequence']}。",
                   f'胜负：{outcome_label(r)}。阵容、禁用、手次与玩家身份：待识别或人工补录。',
                   '页面证据：' + '、'.join(LABELS[p] for p, present in r['page_coverage'].items() if present) + '。']
         lines += [WARNINGS.get(w, w) + '。' for w in r['warnings']]

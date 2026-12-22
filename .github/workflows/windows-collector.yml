@@ -119,6 +119,26 @@ jobs:
           name: WangchuanCollector-windows-x64
           path: collector-release/
           if-no-files-found: error
+      - name: Prepare compact Windows trial
+        shell: python
+        run: |
+          from hashlib import file_digest
+          from pathlib import Path
+          from shutil import copyfile
+
+          source = Path('collector-release')
+          trial = Path('collector-lite')
+          trial.mkdir()
+          with (trial / 'SHA256SUMS.txt').open('w', encoding='utf-8', newline='\n') as sums:
+              for name in ('WangchuanCollector.exe', '开始使用.txt'):
+                  target = copyfile(source / name, trial / name)
+                  with target.open('rb') as stream:
+                      print(file_digest(stream, 'sha256').hexdigest(), name, sep='  ', file=sums)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WangchuanCollector-windows-x64-lite
+          path: collector-lite/
+          if-no-files-found: error
   release:
     if: startsWith(github.ref, 'refs/tags/')
     needs: build
