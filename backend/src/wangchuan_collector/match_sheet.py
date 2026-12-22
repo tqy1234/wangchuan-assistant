@@ -69,6 +69,8 @@ def frame_times(row):
 def _sheet(report, record, number):
     fields = record.get('review') or {}
     side = fields.get('our_screen_side', record.get('our_screen_side', 'unknown'))
+    if side not in SIDES:
+        side = 'unknown'
     screens = SIDES[::-1] if side == 'right' else SIDES
     roles = ('our', 'opponent')
     players = {}

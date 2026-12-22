@@ -212,6 +212,7 @@ SCRIPT = r"""
     action_id:Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('')}));
   function save(fields){
     submit('api/review',{session_id:bind.session_id,record_key:bind.record_key,revision:bind.record_revision,
+          report_revision:bind.report_revision,record_sha256:bind.record_sha256,
           evidence_sha256:bind.source_fingerprint,fields});
   }
   el('clear').onclick=()=>{if(confirm('撤回双方、版本、禁选和阵容补录？保留历史和胜负。'))save(null);};

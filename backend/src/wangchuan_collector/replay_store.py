@@ -162,7 +162,8 @@ class ReplayStore:
     def set_review(self, action):
         from .match_sheet import validate_fields
         if (not isinstance(action, dict) or set(action) != {'session_id', 'record_key', 'revision',
-                'evidence_sha256', 'fields'} or type(action['revision']) is not int or
+                'report_revision', 'record_sha256', 'evidence_sha256', 'fields'} or
+                type(action['revision']) is not int or type(action['report_revision']) is not int or
                 not isinstance(action['session_id'], str)):
             raise ValueError('invalid review')
         with self.lock, self.db:
@@ -172,7 +173,8 @@ class ReplayStore:
                 raise StaleOutcome('report unavailable')
             report = json.loads(prior['body'])
             record = next((r for r in report['records'] if r['record_key'] == action['record_key']), None)
-            if (not record or record['revision'] != action['revision'] or
+            if (not record or prior['revision'] != action['report_revision'] or
+                    record['revision'] != action['revision'] or record['content_sha256'] != action['record_sha256'] or
                     source_fingerprint(record) != action['evidence_sha256']):
                 raise StaleOutcome('reload required')
             validate_fields(action['fields'], record)

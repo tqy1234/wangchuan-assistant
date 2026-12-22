@@ -12,9 +12,10 @@ from test_replay_xlsx import read_rows
 from wangchuan_replay.human_results import StaleOutcome
 
 
-def review(record):
+def review(record, report_revision):
     return dict(session_id=record['session_id'], record_key=record['record_key'],
-                revision=record['revision'], evidence_sha256=record['source_fingerprint'],
+                revision=record['revision'], report_revision=report_revision,
+                record_sha256=record['content_sha256'], evidence_sha256=record['source_fingerprint'],
                 fields=dict(our_screen_side='right', mode='金戈馆', version='测试版',
                             left=dict(name='对手', server='二区', lineup=['杜甫']),
                             right=dict(name='试用者', server='一区', lineup=['李白']),
@@ -24,8 +25,36 @@ def review(record):
 
 
 class MatchSheetTest(OutcomeFixture):
+    def first_review(self):
+        report = self.report()
+        return review(report['records'][0], report['revision'])
+
+    def test_stale_editor_rejected_after_candidate_disappears_and_returns(self):
+        old = self.first_review()
+        self.queue.frames[0]['page_hint'] = 'unknown'
+        self.local.rebuild()
+        self.queue.frames[0]['page_hint'] = 'bp'
+        self.local.rebuild()
+        current = self.first_review()
+        self.assertEqual(old['revision'], current['revision'])
+        self.assertNotEqual(old['report_revision'], current['report_revision'])
+        for request in (old, current | dict(record_sha256='0' * 64)):
+            with self.assertRaises(StaleOutcome):
+                self.repository.set_review(request)
+        self.assertEqual(self.repository.set_review(current), 2)
+
+    def test_null_screen_side_preserves_screen_labels(self):
+        from wangchuan_collector.match_page import portable_page
+        from wangchuan_collector.match_sheet import match_sheets
+        report = self.report()
+        report['records'][0]['our_screen_side'] = None
+        self.assertEqual(match_sheets(report)[0]['our_screen_side'], 'unknown')
+        html = portable_page(report, {}).split('</header>', 1)[0]
+        self.assertIn('画面左侧', html)
+        self.assertIn('画面右侧', html)
+
     def test_one_turn_keeps_all_distinct_frames_after_unreferenced_pick(self):
-        request = review(self.report()['records'][0])
+        request = self.first_review()
         events = request['fields']['events']
         events[1].update(turn_no=1, frame=None)
         for frame, name in [(1, '杜甫'), (2, '苏轼'), (2, '秦观')]:
@@ -51,7 +80,7 @@ class MatchSheetTest(OutcomeFixture):
         stamp = '2026-12-01T16:05:01.283125+00:00'
         self.queue.frames[0]['captured_at'] = stamp
         self.local.rebuild()
-        request = review(self.report()['records'][0])
+        request = self.first_review()
         self.repository.set_review(request)
         server = ReplayServer(self.local, self.root)
         self.addCleanup(server.stop)
@@ -81,7 +110,7 @@ class MatchSheetTest(OutcomeFixture):
 
     def test_review_survives_restart_and_regroup_requires_recheck(self):
         from wangchuan_collector.match_sheet import match_sheets
-        request = review(self.report()['records'][0])
+        request = self.first_review()
         self.repository.set_review(request)
         self.repository.close()
         self.repository = ReplayStore(self.path)
@@ -111,7 +140,7 @@ class MatchSheetTest(OutcomeFixture):
         self.addCleanup(server.stop)
         base = server.url()
         self.assertEqual(json.load(urlopen(base + 'api/match'))['number'], 2)
-        action = review(self.report()['records'][0])
+        action = self.first_review()
         url = base + '?' + urlencode(dict(session=action['session_id'], record_key=action['record_key']))
         self.assertIn('导出 Excel', urlopen(url).read().decode())
         request = Request(base + 'api/review', json.dumps(action).encode(), headers={

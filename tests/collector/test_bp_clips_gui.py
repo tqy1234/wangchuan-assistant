@@ -118,6 +118,42 @@ class ClipGuiTests(unittest.TestCase):
         self.jobs.pop('clip-export')()
         self.assertEqual(exported, [('first', dest)])
 
+    def test_trial_to_previously_authorized_role_displays_consent_and_allows_pause(self):
+        from wangchuan_collector.bp_cloud import CloudSync
+        remote = SimpleNamespace(bucket='sample-12345', region='ap-shanghai', _id='example',
+                                 _secret='fictional', _token='', put_if_absent=lambda *_: None)
+        store = Store(self.data)
+        self.addCleanup(store.close)
+        store.register_identity('本机', '模拟设备')
+        user = store.register_role('曾授权')
+        with patch('wangchuan_collector.bp_cloud.CosObjects.from_env', return_value=remote), \
+             patch('tkinter.messagebox.askyesno', return_value=False) as prompt:
+            store.select_role(user['role_id'])
+            CloudSync(self.data / 'bp-clips', store=store).enable()
+            target = store.cloud_sync_state()['credential_fingerprint']
+            trial = store.select_local_trial()
+            panel = ClipPanel(self.view, self.recorder, self.jobs.__setitem__, self.events, store=store)
+            self.addCleanup(panel.close)
+            roles = RolePanel(self.view, store, self.recorder, panel.role_changed)
+            self.assertIn('仅本机', self.view.role_cloud.get())
+            self.assertTrue(panel.toggle.instate(['disabled']))
+            roles.choose(user)
+            store.begin_clip('before-pause')
+            store.end_clip('before-pause')
+            self.assertTrue(store.clip_upload_allowed('before-pause', user['role_id'], target))
+            self.assertIn('已授权', self.view.role_cloud.get())
+            self.assertIn('暂停', panel.toggle.cget('text'))
+            self.assertTrue(panel.retry.instate(['!disabled']))
+            panel.toggle.invoke()
+            store.begin_clip('after-pause')
+            store.end_clip('after-pause')
+            self.assertFalse(store.clip_upload_allowed('after-pause', user['role_id'], target))
+            roles.choose(trial)
+            self.assertTrue(panel.toggle.instate(['disabled']))
+            prompt.assert_not_called()
+            panel.close()
+            panel.cloud.join(timeout=3)
+
     def test_role_switch_restores_individual_consent_without_switching_identity(self):
         store = Store(self.data)
         self.addCleanup(store.close)

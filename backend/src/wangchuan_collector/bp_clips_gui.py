@@ -59,7 +59,6 @@ class ClipPanel:
         self.retry.configure(command=self.retry_cloud, state='disabled')
         view.note(history, variable=self.cloud_status)
         view.note(history, '云同步仅发布已授权角色的连续 BP。清单发布后，请在 Mac 核对验收入库情况。旧局认领只改本地归属。')
-        self._restore_cloud()
         if store:
             self.role_changed()
         self.update({})
@@ -107,8 +106,6 @@ class ClipPanel:
         if self.store is None:
             return
         try:
-            if (self.store.current_role() or {}).get('local_trial'):
-                return
             if self.store.cloud_sync_enabled() and self.store.identity().get('registered'):
                 self._start_cloud()
         except (RuntimeError, ValueError):
@@ -119,13 +116,16 @@ class ClipPanel:
         self.role = self.store.current_role()
         local = bool(self.role and self.role.get('local_trial'))
         self.register_button.configure(state='disabled' if local else 'normal')
-        self.authorized = bool(self.role and self.role['cloud_enabled'] and
-                               self.store.cloud_sync_enabled() and self.cloud and
-                               self.cloud.credentials_match())
+        self.authorized = bool(self.role and not local and self.role['cloud_enabled'] and
+                               self.store.cloud_sync_enabled())
+        if self.authorized and not self.enabled and not self.closed:
+            self._restore_cloud()
+        ready = self.authorized and self.enabled and self.cloud.credentials_match()
         self.toggle.configure(text='暂停本角色同步' if self.authorized else '开启本角色同步',
                               state='normal' if self.role and not local else 'disabled')
-        self.retry.configure(state='normal' if self.authorized else 'disabled')
-        self.view.role_cloud.set('BP 云同步已授权' if self.authorized else
+        self.retry.configure(state='normal' if ready else 'disabled')
+        self.view.role_cloud.set('BP 云同步已授权' if ready else
+                                 'BP 已授权，配置不匹配，请暂停后重新开启' if self.authorized else
                                  'BP 仅本机保存' if self.role else '')
 
     def toggle_cloud(self):
@@ -137,7 +137,8 @@ class ClipPanel:
                 self.role_changed()
                 if self.store.cloud_sync_enabled():
                     return  # Other roles may still have work queued.
-            self.cloud.stop()
+            if self.cloud:
+                self.cloud.stop()
             self.enabled = False
             if self.store is None:
                 self.toggle.configure(text='开启 BP 云同步')
