@@ -9,7 +9,8 @@ import tempfile
 import zipfile
 
 from wangchuan_replay.analysis import analysis_context
-from wangchuan_replay.reporting import html_report, markdown
+from wangchuan_replay.reporting import markdown
+from .match_page import portable_page
 
 MAX_IMAGE_BYTES = 20 * 1024**2
 
@@ -60,7 +61,7 @@ def export_report(report: dict, directory: Path, destination: Path) -> Path:
                 if hasher.hexdigest() != sha:
                     raise ValueError("报告图片SHA校验失败，未生成报告包")
                 manifest.append({"path": member, "sha256": sha, "bytes": size})
-            archive.writestr("report.html", html_report(report, urls))
+            archive.writestr("report.html", portable_page(report, urls))
             archive.writestr("report.md", markdown(report))
             archive.writestr("report.json", json.dumps(report, ensure_ascii=False, indent=2))
             archive.writestr("analysis-context.json", json.dumps(analysis_context(report), ensure_ascii=False, indent=2))
