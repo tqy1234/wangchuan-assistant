@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from html import escape
 import json
-import re
 import secrets
 from threading import Lock
 from time import monotonic
@@ -22,10 +21,13 @@ _BINDING = ('session_id', 'record_key', 'revision', 'report_revision', 'evidence
 
 
 def _review(sheet):
-    facts, gaps = [], []
+    facts, gaps, options = [], [], []
 
-    def add(value, names=None):
-        facts.append(dict(fact_id=f'F{len(facts) + 1}', value=value, names=names or []))
+    def add(value, names=None, kind=None):
+        fact_id = f'F{len(facts) + 1}'
+        facts.append(dict(fact_id=fact_id, value=value, names=names or []))
+        if kind:
+            options.append(dict(kind=kind, fact_ids=[fact_id]))
 
     if sheet['result'] in _RESULT:
         add('记录赛果为' + _RESULT[sheet['result']])
@@ -39,9 +41,11 @@ def _review(sheet):
         for side, label in _SIDES.items():
             names = [name for name in sheet[side]['lineup'] if name in catalog]
             if names:
-                add(label + '终局记录有' + '、'.join(names), names)
+                add(label + '终局记录有' + '、'.join(names), names, '核对终局')
             if len(set(names)) < 5:
                 gaps.append(label + '终局阵容待补')
+        if len(options) == 2:
+            options.append(dict(kind='双方阵容对照', fact_ids=[o['fact_ids'][0] for o in options]))
         # Ban columns describe screen position, not necessarily the banning player.
         for row in sheet['rows']:
             if row['phase'] not in _PHASES:
@@ -51,11 +55,12 @@ def _review(sheet):
             for side, label in _SIDES.items():
                 names = [name for name in row[side] if name in catalog]
                 if names:
-                    add(f"{label}{_PHASES[row['phase']]}（{when}）" + '、'.join(names), names)
+                    kind = '核对下阵' if row['phase'] == 'bench' else '复查选人轮次' if turn else '补全手序'
+                    add(f"{label}{_PHASES[row['phase']]}（{when}）" + '、'.join(names), names, kind)
     if not known_side or not any(r['phase'] == 'pick' and r['turn_no'] for r in sheet['rows']):
         gaps.append('手序待核，不能从终局倒推先后')
     gaps.extend(['禁用归属需按原图核对', '版本待核，无同版可比记录，无法判断历史强度'])
-    return facts, gaps
+    return facts, gaps, options
 
 
 _lock = Lock()
@@ -77,57 +82,44 @@ def configure_model(endpoint: str, model: str, api_key: str, *, timeout=30):
 
 
 def _context(sheet):
-    facts, gaps = _review(sheet)
+    facts, gaps, options = _review(sheet)
     context = dict(schema_version=2, purpose='match_review', record_key='current',
                    facts=facts, limitations=gaps, comparisons=[],
-                   task='只给本局最多三条条件式 BP 改进假设。每条 inference 的 text 写建议和理由，'
-                        '须点名所引事实中的名士，conditions 写适用条件。不得推断手序或引入历史强度、'
-                        '未列名士或技能机制。缺证仅给 question。未提供的引用数组一律留空。')
+                   review_options=options,
+                   task='按复盘价值排序，优先选择最值得核对的具体选人轮次或双方差异。'
+                        '仅从 review_options 原样选取最多三项，不返回自由文本。')
     context['context_sha256'] = digest(context)
     return context
 
 
-# Prose checks supplement typed citations. Never use model prose as factual evidence.
-_UNSUPPORTED = re.compile(
-    r'密钥|胜率|历史|往[期常]|以往|过往|历来|统计|样本|同版|版本|强度|更强|更弱|必胜|必败|百分之|[%％]|'
-    r'第[零一二三四五六七八九十两]+[轮手]|首[抢选手轮]|[先后再末][选抢拿禁手]|[前后]一[轮手]|'
-    r'winrate|historical|firstpick|https?://|[<>]', re.I)
+# Only locally generated facts and instructions are displayed. The model ranks applicable checks.
+_CHECKS = {
+    '双方阵容对照': '若能回看战斗，比较我方{0}和对方{1}在关键回合的实际行动，记录哪一侧的计划未能执行。'
+                 '再用练习局只调整一个位置，看相同问题是否重复出现。',
+    '核对终局': '若有终局截图，先核对{0}是否都在场，再与选人截图逐个比对，标出中途换下的位置。',
+    '复查选人轮次': '若有该轮前后的截图，记录选出{0}时对方已展示的名士。比较当时还有哪些可选位置，避免用终局信息倒推。',
+    '补全手序': '若能找到连续截图，先定位{0}首次出现的画面，再核对锁定标记。没有标记时保留手序未知。',
+    '核对下阵': '若有下阵前后截图，核对{0}是否被替换，记录替换后实际出战的名士。',
+}
 
 
 def _analysis(context, result):
     facts = {f['fact_id']: f for f in context['facts']}
-    evidence, improvements, unknown = {}, [], list(context['limitations'])
+    evidence, improvements, chosen = {}, [], []
     reject = dict(notice='模型答复缺少有效依据或超出本局范围，已保留本地事实。')
-    if (result.get('context_sha256') != context['context_sha256'] or result.get('candidates')
+    if (set(result) != {'context_sha256', 'claims'} or result['context_sha256'] != context['context_sha256']
             or not 1 <= len(result['claims']) <= 3):
         return reject
     for claim in result['claims']:
-        ids, conditions = claim.get('fact_ids'), claim.get('conditions')
-        text = claim['text'].strip()
-        if (claim.get('record_key') != context['record_key'] or claim.get('kind') not in ('inference', 'question')
-                or not text or len(text) > 600
-                or not isinstance(ids, list) or not all(isinstance(i, str) and i in facts for i in ids)
-                or not isinstance(conditions, list) or len(conditions) > 5
-                or not all(isinstance(c, str) and 0 < len(c.strip()) <= 150 for c in conditions)
-                or any(claim.get(k) != [] for k in ('knowledge_fact_ids', 'evidence_frame_ids', 'comparison_ids'))):
+        if claim not in context['review_options'] or claim in chosen:
             return reject
-        cited = {name for i in ids for name in facts[i]['names']}
-        prose = ''.join((''.join(conditions) + text).split())
-        names = {name for name in character_ids() if name in prose}
-        if _UNSUPPORTED.search(prose) or not names <= cited:
-            return reject
-        for turn in re.findall(r'第(\d+)[手轮]', prose):
-            if not any(f'第 {turn} 手' in facts[i]['value'] for i in ids):
-                return reject
+        chosen.append(claim)
+        ids = claim['fact_ids']
         evidence.update({i: facts[i]['value'] for i in ids})
-        if claim['kind'] == 'question':
-            unknown.append(text)
-        elif not conditions or not any(name in text for name in cited):
-            return reject
-        else:
-            improvements.append('、'.join(ids) + '　' + '、'.join(conditions) + '，' + text)
+        names = ['、'.join(facts[i]['names']) for i in ids]
+        improvements.append('、'.join(ids) + '　' + _CHECKS[claim['kind']].format(*names))
     return dict(evidence=[k + '　' + v for k, v in evidence.items()], improvements=improvements,
-                unknown=unknown)
+                unknown=context['limitations'])
 
 
 def ai_request(action: dict, get_sheet) -> dict:
@@ -177,7 +169,7 @@ def ai_request(action: dict, get_sheet) -> dict:
 
 
 def ai_panel(sheet: dict, nonce: str) -> str:
-    facts, gaps = _review(sheet)
+    facts, gaps, _ = _review(sheet)
     summary = '。'.join(escape(f['value']) for f in facts) or '暂无可核实的记录'
     binding = escape(json.dumps({k: sheet[k] for k in _BINDING}))
     return f'''<section id="ai-review" data-match="{binding}">
@@ -198,13 +190,13 @@ _SCRIPT = """
 (() => {
   const el = id => document.getElementById('ai-' + id);
   const match = JSON.parse(el('review').dataset.match);
-  let serial = 0;
+  let serial = 0, invalidated = false;
   function clear() {
     serial++;
     el('content').hidden = el('data').hidden = el('send').hidden = true;
     el('result').replaceChildren();
     el('send').onclick = null;
-    el('preview').disabled = false;
+    el('preview').disabled = invalidated;
   }
   function show(title, lines) {
     const heading = document.createElement('h4');
@@ -217,6 +209,7 @@ _SCRIPT = """
     }
   }
   async function request(action) {
+    if (invalidated) return;
     clear();
     const id = serial;
     el('preview').disabled = true;
@@ -232,7 +225,7 @@ _SCRIPT = """
       if (!response.ok) throw Error();
       const data = await response.json();
       if (id !== serial) return;
-      el('notice').textContent = data.notice || '以下为待验证的模型假设，请对照本局证据核实。';
+      el('notice').textContent = data.notice || '模型已选出复盘重点。下列核对步骤由本机根据引用的事实生成。';
       if (data.context) {
         el('data').hidden = false;
         el('data').querySelector('pre').textContent = JSON.stringify(data.context, null, 2);
@@ -254,11 +247,11 @@ _SCRIPT = """
   el('preview').onclick = () => request({op:'preview'});
   el('close').onclick = clear;
   window.addEventListener('pagehide', clear);
-  document.getElementById('edit')?.addEventListener('input', () => {
+  document.getElementById('edit')?.addEventListener('review-invalidated', event => {
+    invalidated = true;
     clear();
-    el('preview').disabled = true;
     el('content').hidden = false;
-    el('notice').textContent = '请保存核对后再分析。';
+    el('notice').textContent = event.detail;
   });
 })();
 """

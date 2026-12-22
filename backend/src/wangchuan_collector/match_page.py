@@ -159,7 +159,11 @@ SCRIPT = r"""
   const buttons = root.querySelectorAll('[data-outcome]');
   let pending=false, paused=false, retry=null, dirty=false;
 
+  function invalidateAnalysis(message) {
+    root.dispatchEvent(new CustomEvent('review-invalidated', {detail:message}));
+  }
   function mark() {
+    invalidateAnalysis('请先保存核对，再重新预览。');
     dirty=true;
     buttons.forEach(b=>b.disabled=true);
     status.textContent='请先保存字段，再补录胜负。';
@@ -187,6 +191,7 @@ SCRIPT = r"""
   const target='?'+new URLSearchParams({session:bind.session_id,record_key:bind.record_key});
   async function submit(url,body) {
     if(pending)return;
+    invalidateAnalysis('正在保存，请等页面刷新后重新预览。');
     pending=true;paused=true;retry=null;el('retry').hidden=true;
     root.querySelectorAll('button,input,select').forEach(b=>b.disabled=true);
     status.textContent='正在保存…';
@@ -227,11 +232,15 @@ SCRIPT = r"""
   };
   document.querySelector('[aria-current]')?.scrollIntoView({block:'nearest',inline:'nearest'});
   setInterval(async()=>{
-    if(dirty||document.querySelector('details[open],.ai-active'))return;
+    if (dirty) return;
     if (!pending && !paused && !retry) {
       try {
         const r=await fetch('api/match'+target+'&report_revision='+bind.report_revision);
-        if(r.status===409 && !pending && !dirty && !document.querySelector('details[open],.ai-active'))location.reload();
+        if(r.status===409 && !pending && !dirty) {
+          invalidateAnalysis('记录已更新，请刷新本局后再分析。');
+          if (!document.querySelector('details[open]')) location.reload();
+          else status.textContent='记录已更新，请刷新本局后核对。';
+        }
       } catch {}
     }
   },5000);

@@ -64,10 +64,7 @@ class ConfirmedReview(unittest.TestCase):
     def setUp(self):
         self.current = sheet()
         self.requests = []
-        self.claim = dict(record_key='current', kind='inference', fact_ids=['F2', 'F3'],
-                          conditions=['如果李白和杜甫均在场'], comparison_ids=[],
-                          knowledge_fact_ids=[], evidence_frame_ids=[],
-                          text='建议回看李白受击时杜甫是否仍可行动，检验双方行动节奏是否错开。')
+        self.claim = dict(kind='双方阵容对照', fact_ids=['F2', 'F3'])
         self.delay = 0
         self.on_request = lambda: None
         test = self
@@ -119,12 +116,24 @@ class ConfirmedReview(unittest.TestCase):
         self.assertEqual(path, '/v1/chat/completions')
         self.assertEqual(authorization, 'Bearer temporary-token')
         self.assertEqual(json.loads(data['messages'][1]['content']), preview['context'])
-        self.assertIn(self.claim['text'], str(result['improvements']))
+        self.assertIn(self.claim, preview['context']['review_options'])
+        self.assertIn('我方李白、杜甫和对方项羽', result['improvements'][0])
+        self.assertIn('F2、F3', result['improvements'][0])
         self.assertIn('李白、杜甫', str(result['evidence']))
         self.assertIn('版本待核', str(result['unknown']))
         with self.assertRaises(StaleOutcome):
             self.submit(preview)
         self.assertEqual(len(self.requests), 1)
+
+    def test_final_lineups_cannot_ground_free_text_even_with_valid_ids(self):
+        for text in ('李白比杜甫胜场更多，所以优先李白', '李白一选后再考虑杜甫', '李白过去几季表现一直占优'):
+            self.claim = dict(record_key='current', kind='inference', fact_ids=['F2', 'F3'],
+                              conditions=['如果李白和杜甫均在场'], comparison_ids=[],
+                              knowledge_fact_ids=[], evidence_frame_ids=[], text=text)
+            with self.subTest(text=text):
+                result = self.submit(self.preview())
+                self.assertNotIn('improvements', result)
+                self.assertNotIn(text, str(result))
 
     def test_rejects_unverifiable_claims_and_key_echo(self):
         claim = self.claim
@@ -132,7 +141,8 @@ class ConfirmedReview(unittest.TestCase):
                          dict(text='李白历来胜率更高'), dict(text='首抢李白后再选杜甫'),
                          dict(text='第 3 手选李白会更合适'), dict(text='李白搭配嬴政'),
                          dict(text='李白 temporary-token'), dict(comparison_ids=['historical']),
-                         dict(kind='comparison'), dict(fact_ids=['F1'])]:
+                         dict(kind='comparison'), dict(fact_ids=['F1']),
+                         dict(kind='复查选人轮次', fact_ids=['F2']), dict(fact_ids=['F3', 'F2'])]:
             with self.subTest(override=override):
                 self.claim = claim | override
                 response = self.submit(self.preview())
