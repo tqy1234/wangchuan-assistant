@@ -7,6 +7,8 @@ from pathlib import Path
 from urllib.parse import quote
 import webbrowser
 
+from .replay_ai import configure_dialog
+
 
 class ReplayPanel:
     def __init__(self, parent, replay, server, job, messages, *, on_selection=None, on_available=None):
@@ -43,9 +45,14 @@ class ReplayPanel:
         self.export_button.pack(side='left')
         self.records_button = ttk.Button(actions, text='导出记录 JSON（无图）', command=self.export_records)
         self.records_button.pack(side='left', padx=(9, 0))
-        ttk.Label(self.frame, text='报告在本机浏览器打开，每5秒刷新。候选局仍需核对；玩家、阵容、胜负尚未自动识别。\n'
-                  '导出包可发回复盘或交给大模型；需要导入Mac主库时，请到“回传分析”导出采集包。',
-                  style='Note.TLabel', wraplength=600).pack(anchor='w')
+        options = ttk.Frame(self.frame, style='Paper.TFrame')
+        options.pack(fill='x')
+        self.ai_button = ttk.Button(options, text='本次 AI 设置',
+                                    command=lambda: configure_dialog(self.frame.winfo_toplevel()))
+        self.ai_button.pack(side='left', padx=(0, 9))
+        ttk.Label(options, text='在本机浏览器核对双方、禁选和胜负。AI 分析选用，需在报告内确认发送。'
+                  '导出报告包可离线查看，导入 Mac 主库请到“回传分析”。',
+                  style='Note.TLabel', wraplength=450).pack(side='left', fill='x', expand=True)
         self._selected()
 
     def selected(self):
@@ -93,6 +100,7 @@ class ReplayPanel:
 
     def disable(self):
         self.disabled = True
+        self.ai_button.configure(state='disabled')
         self._selected()
 
     def open(self):
