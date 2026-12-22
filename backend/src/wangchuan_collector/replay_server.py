@@ -10,6 +10,17 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 from wangchuan_replay.human_results import StaleOutcome, validate_action
 
+from .match_sheet import match_sheets
+
+
+def selected(report, key=None, revision=None):
+    sheets = match_sheets(report)
+    sheet = next((s for s in reversed(sheets) if not key or s['record_key'] == key), None)
+    if not sheet or (revision is not None and str(sheet['revision']) != str(revision)):
+        raise StaleOutcome('reload required')
+    return sheet, sheets
+
+
 MAX_OUTCOME_BODY = 4096
 REQUEST_TIMEOUT = 3.0
 
@@ -57,10 +68,12 @@ class ReplayServer:
             def log_message(self, *args):
                 pass  # URLs carry the local capability, never log them.
 
-            def send(self, status, body=b"", content_type="text/plain", *, nonce=None):
+            def send(self, status, body=b"", content_type="text/plain", *, nonce=None, filename=None):
                 self.send_response(status)
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(body)))
+                if filename:
+                    self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("X-Content-Type-Options", "nosniff")
                 script_policy = f"'nonce-{nonce}'" if nonce else "'none'"
@@ -84,12 +97,34 @@ class ReplayServer:
                 query = parse_qs(parsed.query)
                 session = (query.get("session") or [None])[0]
                 try:
-                    if route == "":
+                    if route in ('', 'api/match', 'export.xlsx', 'records.json'):
+                        key = query.get('record_key', [None])[0]
+                        revision = query.get('revision', [None])[0]
+                        report = (owner.replay.report(session) if session else next(
+                            (r for r in owner.replay.replay.list_reports() if r['records']), None))
+                        if route == '' and not key and (not report or not report['records']):
+                            body = owner.replay.render(session, refresh=True, base=prefix + 'media/')
+                            return self.send(200, body.encode(), 'text/html; charset=utf-8')
+                        sheet, sheets = selected(report or {'records': []}, key, revision)
+                        if query.get('report_revision', [str(report['revision'])])[0] != str(report['revision']):
+                            raise StaleOutcome('reload required')
+                        if route == 'api/match':
+                            return self.send(200, json.dumps(sheet).encode(), 'application/json')
+                        if route == 'records.json':
+                            return self.send(200, json.dumps(report, ensure_ascii=False, indent=2).encode(),
+                                             'application/json', filename='records.json')
+                        if route == 'export.xlsx':
+                            from .replay_xlsx import export_xlsx
+                            scope = query.get('scope', ['match'])[0]
+                            if scope not in ('session', 'match'):
+                                raise ValueError('invalid scope')
+                            data = export_xlsx(sheets if scope == 'session' else [sheet])
+                            return self.send(200, data, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                                             filename=f"replay-{scope}-{sheet['number']}-r{report['revision']}.xlsx")
+                        from .match_page import live_page
                         nonce = secrets.token_urlsafe(24)
-                        body = owner.replay.render(session, refresh=True, base=prefix + "media/",
-                            interactive_endpoint=prefix + 'api/manual-outcome', script_nonce=nonce,
-                            thumbnail_base=prefix + 'preview/')
-                        self.send(200, body.encode("utf-8"), "text/html; charset=utf-8", nonce=nonce)
+                        body = live_page(report, sheet, sheets, prefix, nonce, owner.directory)
+                        self.send(200, body.encode(), 'text/html; charset=utf-8', nonce=nonce)
                     elif route == "api/report":
                         report = owner.replay.report(session)
                         self.send(200, json.dumps({"report": report, "media": owner.replay.media_urls(report)},
@@ -113,6 +148,8 @@ class ReplayServer:
                             self.send(200, target.read_bytes(), "image/png")
                     else:
                         self.send(404)
+                except StaleOutcome:
+                    self.send(409, '记录已更新，请刷新报告后重试。'.encode(), 'text/plain; charset=utf-8')
                 except (ValueError, KeyError, OSError):
                     self.send(404, "报告暂未就绪，请稍后刷新。".encode("utf-8"), "text/plain; charset=utf-8")
 
@@ -122,7 +159,9 @@ class ReplayServer:
                     self.send(403)
                     return
                 parsed = urlparse(self.path)
-                if parsed.path != f'/{owner.token}/api/manual-outcome' or parsed.query:
+                route = parsed.path.rsplit('/', 1)[-1]
+                if (route not in ('manual-outcome', 'review', 'ai') or
+                        parsed.path != f'/{owner.token}/api/{route}' or parsed.query):
                     self.send(404)
                     return
                 origin = f'http://127.0.0.1:{self.server.server_address[1]}'
@@ -139,7 +178,8 @@ class ReplayServer:
                 if self.headers.get('Transfer-Encoding') or len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdigit():
                     self.send(400)
                     return
-                if len(lengths[0]) > 8 or int(lengths[0]) > MAX_OUTCOME_BODY:
+                limit = MAX_OUTCOME_BODY if route == 'manual-outcome' else 64 * 1024
+                if len(lengths[0]) > 8 or int(lengths[0]) > limit:
                     self.send(413)
                     return
                 length = int(lengths[0])
@@ -149,6 +189,20 @@ class ReplayServer:
                         self.send(400)
                         return
                     action = json.loads(raw.decode('utf-8'))
+                    if route == 'review':
+                        revision = owner.replay.replay.set_review(action)
+                        return self.send(200, json.dumps(dict(revision=revision)).encode(), 'application/json')
+                    if route == 'ai':
+                        from .replay_ai import ai_request
+                        if (not isinstance(action, dict) or not isinstance(action.get('session_id'), str)
+                                or not action['session_id'] or not isinstance(action.get('record_key'), str)
+                                or not action['record_key'] or type(action.get('revision')) is not int):
+                            raise ValueError('missing match')
+                        def get_sheet():
+                            return selected(owner.replay.report(action['session_id']),
+                                            action['record_key'], action['revision'])[0]
+                        result = ai_request(action, get_sheet)
+                        return self.send(200, json.dumps(result).encode(), 'application/json')
                     validate_action(action)
                     report, changed = owner.replay.set_outcome(action)
                     self.send(200, json.dumps({'report': report, 'changed': changed},

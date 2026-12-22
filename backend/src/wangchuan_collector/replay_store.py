@@ -52,6 +52,10 @@ class ReplayStore:
             CREATE TABLE IF NOT EXISTS human_result_actions(action_id TEXT PRIMARY KEY, request_sha TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS human_result_lookup
                 ON human_result_events(session_id, record_key, event_id);
+            CREATE TABLE IF NOT EXISTS match_reviews(
+                id INTEGER PRIMARY KEY, session TEXT NOT NULL, record_key TEXT NOT NULL,
+                fingerprint TEXT NOT NULL, created_at TEXT NOT NULL, fields TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS review_lookup ON match_reviews(session, record_key, id);
             UPDATE replay_meta SET version=2;
         ''')
 
@@ -124,8 +128,58 @@ class ReplayStore:
                         'invalidate:' + str(last['event_id']), '', 'invalidated')
             for record in report['records']:
                 apply_history(record, self._events(session['id'], record['record_key']))
+            self._apply_reviews(report)
             self._save_report(report, input_sha, prior)
             return report, True
+
+    def _apply_reviews(self, report):
+        records = {r['record_key']: r for r in report['records']}
+        rows = self.db.execute('SELECT * FROM match_reviews WHERE session=? ORDER BY id',
+                               (report['session_id'],)).fetchall()
+        histories = {}
+        for row in rows:
+            histories.setdefault(row['record_key'], []).append(dict(created_at=row['created_at'],
+                fingerprint=row['fingerprint'], fields=json.loads(row['fields'])))
+        for key, history in histories.items():
+            record = records.get(key)
+            last = history[-1]
+            current = record and last['fingerprint'] == record.get('source_fingerprint')
+            if last['fields'] is not None and not current:
+                # Tombstone on regrouping so restoring an old frame set cannot revive a review.
+                history.append(self._append_review(report['session_id'], key, '', None))
+                last = history[-1]
+            if record:
+                record['review_history'] = history
+                record['review_stale'] = not last['fingerprint']
+                record['review'] = last['fields']
+
+    def _append_review(self, session, key, fingerprint, fields):
+        now = datetime.now(timezone.utc).isoformat()
+        self.db.execute('INSERT INTO match_reviews VALUES(NULL,?,?,?,?,?)',
+                        (session, key, fingerprint, now, json.dumps(fields, ensure_ascii=False)))
+        return dict(created_at=now, fingerprint=fingerprint, fields=fields)
+
+    def set_review(self, action):
+        from .match_sheet import validate_fields
+        if (not isinstance(action, dict) or set(action) != {'session_id', 'record_key', 'revision',
+                'evidence_sha256', 'fields'} or type(action['revision']) is not int or
+                not isinstance(action['session_id'], str)):
+            raise ValueError('invalid review')
+        with self.lock, self.db:
+            self.db.execute('BEGIN IMMEDIATE')
+            prior = self.db.execute('SELECT * FROM reports WHERE session_id=?', (action['session_id'],)).fetchone()
+            if not prior or action['session_id'].startswith('case:'):
+                raise StaleOutcome('report unavailable')
+            report = json.loads(prior['body'])
+            record = next((r for r in report['records'] if r['record_key'] == action['record_key']), None)
+            if (not record or record['revision'] != action['revision'] or
+                    source_fingerprint(record) != action['evidence_sha256']):
+                raise StaleOutcome('reload required')
+            validate_fields(action['fields'], record)
+            self._append_review(action['session_id'], record['record_key'], action['evidence_sha256'], action['fields'])
+            self._apply_reviews(report)
+            self._save_report(report, prior['input_sha'], prior)
+            return record['revision']
 
     def set_outcome(self, action):
         """Compare-and-set one candidate; retries return the latest report without new events."""
